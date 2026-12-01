@@ -542,6 +542,18 @@ def test_duplicate_integer_coefficients_keep_their_sum(layout):
     np.testing.assert_array_equal(A.data, [200, 100, 1])
 
 
+@pytest.mark.parametrize("layout", ["coo", "csc"])
+def test_duplicate_boolean_entries_represent_one_edge(layout):
+    data = np.ones(4, dtype=bool)
+    rows = [1, 1, 0, 0]
+    if layout == "coo":
+        A = sp.coo_matrix((data, (rows, [0, 0, 1, 1])), shape=(2, 2))
+    else:
+        A = sp.csc_matrix((data, rows, [0, 2, 4]), shape=(2, 2))
+    np.testing.assert_array_equal(apxchol.as_operator(A).toarray(), [[1, -1], [-1, 1]])
+    assert A.nnz == 4
+
+
 def csc_with_duplicates(A):
     """Non-canonical CSC: every entry split into two duplicate halves."""
     A = sp.csc_matrix(A)
