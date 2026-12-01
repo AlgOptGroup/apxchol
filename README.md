@@ -107,7 +107,9 @@ Gao–Kyng–Spielman ([2023](https://arxiv.org/abs/2303.00709)) and
 Baumann–Kyng ([2024](https://dl.acm.org/doi/10.1145/3626183.3659987)).
 
 Developed at ETH Zürich. Contact: <apxchol@inf.ethz.ch>.
-[License](LICENSE) · [Citing apxchol](docs/citing.md) · [Changelog](CHANGELOG.md).
+- [License](LICENSE)
+- [Citing apxchol](docs/citing.md)
+- [Changelog](CHANGELOG.md)
 
 ## Acknowledgements
 
