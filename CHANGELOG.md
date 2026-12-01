@@ -1,19 +1,9 @@
 # Changelog
 
-## Unreleased (since v1.0.0)
-
-Full history: <https://github.com/AlgOptGroup/apxchol/compare/v1.0.0...main>
-
-## 1.0.0
-
-### Upgrading from 0.2.2
-
-- Python now requires 3.11 or later. Read iteration counts from `result.iterations` and set factor precision with `factor_storage`.
-- In MATLAB and Octave, pass the initial guess before the options in `apxchol_solve(A, b, rtol, maxiter, x0, options)`.
-- In C++, use `apxchol::solver` for repeated solves. Pass tolerance and the iteration limit to `solve`. Use `solver::save` and `solver::load` for factor archives.
-- The project now uses the BSD-3-Clause licence.
+## Unreleased (since v0.2.2)
 
 ### Solver and factorization
+- CPU factorization now uses the same lower-triangle coefficients as the solve when deciding whether a component is grounded.
 - New experimental trace-cycle clique sampler (`factor_options::experimental.sampler`) on CPU, CUDA and Metal. GKS stays the default. Metal setup builds trace-cycle factors on the device without the exact-core rule. On an M1 Max, Metal builds trace-cycle factors 1.1 to 1.7 times slower than GKS factors, but setup plus batched solve is faster than with a Metal-built GKS factor from 8 right-hand sides on 10 of 12 test matrices. A trace-cycle factor built on the CPU reaches that only from 32 right-hand sides.
 - One-call solves with many right-hand sides use the trace-cycle sampler: Python `apxchol.solve`, MATLAB/Octave `apxchol_solve` and the CLI with an `--rhs` matrix, from 16 columns when the backend predicted before the matrix is checked is CPU or CUDA and from 8 when it is Metal. On CPU and CUDA its setup costs 1.0 to 1.5 times GKS's and it needs fewer iterations per column. Over 11 benchmark and IPM matrices, setup plus a 16-column solve takes 0.62 to 0.97 of the GKS time on CPU (one EPYC 9654 node, 32 threads) and 0.78 to 0.94 on 9 of them on CUDA (one RTX 4090), with coAuthorsDBLP at 1.03 and apache2 at 1.13. Kronecker and R-MAT graphs, where GKS already converges in 10 to 14 iterations, take up to 12% (CPU) and 23% (CUDA) longer. Reusable solvers (`factorize`, `apxchol_solver`) keep GKS, so results change only for these one-call solves.
 - Faster setup: one AoS graph throughout factorization, incremental degrees, and parallel residual sparsification.
@@ -101,7 +91,7 @@ Full history: <https://github.com/AlgOptGroup/apxchol/compare/v1.0.0...main>
 - New `apxchol.as_operator(M)`, `apxchol_as_operator(M)` and CLI `--convert-input`: a finite symmetric matrix with at least one off-diagonal entry, all of them positive, becomes its graph Laplacian `L = D - M` (self-loops cancel), any other finite symmetric matrix is used as given and checked by the solver, and asymmetric or non-finite input is an error.
 - The CLI solves an `n` by `k` `--rhs` file as one batch, writes an `n` by `k` solution with `-o`, and logs iterations and residuals per column.
 - The v1 API compatibility scope is documented.
-- Breaking: from 1.0, the installed CMake package accepts equal or older version requests within the same major version (0.x stays minor-scoped), and the shared core library's soname now carries `major.minor` (`libapxchol_core.so.1.0` at 1.0).
+- Breaking: from 1.0, the installed CMake package accepts any version request with the same major version (0.x stays minor-scoped), and the shared core library's soname now carries `major.minor` (`libapxchol_core.so.0.3` for this version).
 - The partitioner and eliminator extension interfaces are experimental in 1.x and may change in minor releases.
 - Breaking: research controls (`omp_threshold`, `min_is_fraction`, `parallel_residual_threshold`, `exact_core_max_h`, `double_cycle_min_h`, `cpu_schedule`) move to `factor_options::experimental`, outside the 1.x compatibility promise, and leave the CLI, Python and MATLAB/Octave.
 - Breaking: `partitioner`, `partition` (`degree_quantile`, `degree_multiplier`) and `sampler` move to `factor_options::experimental`, outside the 1.x compatibility promise. The stable factorization options are now `seed`, `factor_storage`, `drop_tolerance`, `positive_offdiag_tolerance` and `verbose`.
@@ -113,14 +103,14 @@ Full history: <https://github.com/AlgOptGroup/apxchol/compare/v1.0.0...main>
 - Breaking: unset `degree_quantile`, `parallel_residual_threshold` and `exact_core_max_h` are `std::nullopt` instead of -1 or `SIZE_MAX`, and the sentinel constants and resolvers such as `exact_core_by_route` and `degree_quantile_or_host_default` are removed.
 - Breaking: CLI `--is` is removed, `--factor-drop` and `--maxiter` are renamed `--drop-tolerance` and `--max-iter`, and `--factor-storage` accepts names only.
 - Python and MATLAB/Octave accept the same stable setup options.
-- New `solve_options::num_threads` (CLI `--threads`, `num_threads` in Python and MATLAB/Octave) caps the CPU threads of a solver's setup and solves. Zero uses the caller's OpenMP setting.
-- Python wheels for CPython 3.11+ and PyPy 3.11 on Linux and macOS arm64 (GPU wheels select the backend at runtime), standalone CLI archives, and MATLAB/Octave batched solves with save/load.
+- Python wheels for CPython 3.11+ on Linux and macOS arm64 (GPU wheels select the backend at runtime), standalone CLI archives, and MATLAB/Octave batched solves with save/load.
 - Wheels declare a `License-Expression` that matches their contents (BSD-3-Clause and Apache-2.0 WITH LLVM-exception; Linux CUDA wheels add the NVIDIA CUDA EULA and ship its text) and take the root LICENSE at build time; minimum scikit-build-core is 0.12.
 - Relicensed from BSD-4-Clause to BSD-3-Clause.
 - Breaking: `solver::solve()` and `solver::apply()` are non-const because they use the solver's workspace; concurrent non-const calls on one solver are not allowed.
 
 ### Benchmarks
 - The benchmark harness checks every result against the original system's residual and reports setup, solve and memory separately.
+- Published results now come from CSCS Daint; laptop results are archived.
 - GPU memory is now this process's NVML usage above its post-context baseline, measured the same way for apxchol, AMGCL and Hypre, with a new `setup_vram_mb` column; other compute processes are reported separately and flagged as shared.
 - The benchmark builds on macOS with a Metal route for apxchol (`--device metal`), with Metal warm-up excluded from setup and the factor-drop statistics in `--report-fill`.
 - Adapting singular or disconnected Laplacians for solvers that cannot take them (component discovery, Dirichlet pins, component splitting) is charged only to those solvers, runs in parallel and is reported within setup as a new `adapt_s` column. apxchol and Laplacians.jl AC take components natively and pay none.
@@ -135,6 +125,7 @@ Full history: <https://github.com/AlgOptGroup/apxchol/compare/v1.0.0...main>
 - The Performance page has a page per platform: Euler and LeoMed (x86_64, CUDA), Daint (ARM64, CUDA) and Apple M1 Max (Metal).
 
 ### Fixes
+- Python converts integer sparse coefficients to float64 before summing duplicates. Previously, two uint8 entries of 200 and 100 could wrap to 44.
 - The CLI reports "matrix is empty" and exits 2 for a dense (array) input with no rows or columns, instead of crashing with SIGFPE while reading it.
 - Reported residuals are now correct on early solve exits.
 - Fixed SDDM misclassification of exact Laplacians.
@@ -144,6 +135,6 @@ Full history: <https://github.com/AlgOptGroup/apxchol/compare/v1.0.0...main>
 - The CLI rejects an empty matrix and RHS files with no rows or columns with an error (exit 2); it used to crash.
 - Breaking: saving a solver replaces an existing file instead of refusing. It writes `<path>.tmp`, flushes it, renames it into place and syncs the directory, so readers never see a partial archive and the new file survives a power loss, and the new file gets the usual umask permissions (for example 0644) instead of always 0600.
 
-Full history: <https://github.com/AlgOptGroup/apxchol/compare/v0.2.2...v1.0.0>
+Full history: <https://github.com/AlgOptGroup/apxchol/compare/v0.2.2...main>
 
 0.1.0–0.2.0 were published before the public history was squashed and have no source tag.
