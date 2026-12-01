@@ -122,6 +122,7 @@
 - Errors for an invalid tolerance, iteration budget, thread count or backend, an unsupported GPU request and a missing Metal device start with `apxchol:` and name the next step.
 - A new Input formats page shows how to pass matrices from Eigen, SuiteSparse/CHOLMOD, SciPy, MATLAB/Octave, raw CSR/CSC arrays and Matrix Market files; CI builds and runs its examples.
 - The Performance page has a page per platform: Euler and LeoMed (x86_64, CUDA), Daint (ARM64, CUDA) and Apple M1 Max (Metal).
+- Euler and LeoMed now link to separate pages for follow-up measurements.
 
 ### Fixes
 - The CLI reports "matrix is empty" and exits 2 for a dense (array) input with no rows or columns, instead of crashing with SIGFPE while reading it.
