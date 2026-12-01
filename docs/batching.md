@@ -15,9 +15,12 @@ has its own convergence result. See the [Python batch interface](../python/READM
 and [C++ matrix solve](reference/cpp.md#reusable-solver) for shapes, output storage
 and initial guesses. [MATLAB/Octave](../octave/README.md) also accepts matrix RHSs.
 
-On CUDA, one-call solves with 16 or more right-hand sides (Python
-`apxchol.solve` and the CLI with an `--rhs` matrix) use the trace-cycle sampler. The choice depends only on the number
-of right-hand sides. It does not check whether setup fits in device memory.
+One-call solves (Python `apxchol.solve`, MATLAB/Octave `apxchol_solve` and
+the CLI with an `--rhs` matrix) use the trace-cycle sampler for 16 or more
+RHS columns on CPU or CUDA, or 8 or more on Metal. With automatic backend
+selection (`--backend auto` in the CLI), the threshold follows the backend
+predicted before matrix validation. Sampler selection does not check whether
+setup fits in device memory.
 A GPU setup memory error is reported without retrying another sampler or
 backend. Reusable factors retain the default GKS sampler: use
 `apxchol.factorize(A, backend="gpu")` in Python, then call the solver's
