@@ -86,9 +86,18 @@ thread count, and a cross marks a run over the cap.
 
 ![Euler: setup + solve time against thread count](performance/euler-scaling.svg)
 
-## Follow-up measurements
+## Skitter CPU thread scaling
 
-The November runs measured thread scaling on grids, an interior-point matrix and Skitter. Nine later measurements filled gaps on Skitter. ParAC timed out during preparation at 1, 2 and 4 threads. The machines and thread placement differed between runs. [Timings, outcomes and methods](performance-euler-followups.md).
+The table combines all 40 Skitter configurations on the EPYC 7742. Numbers are
+setup plus one solve in seconds. ParAC reached the time limit during preparation
+at each thread count (`t/o`). The later allocations supplied the one- and
+two-thread measurements and the four-thread BoomerAMG measurement.
+
+```{include} performance/euler-skitter-cpu-times.md
+```
+
+[Run details and data](performance-euler-followups.md) identify each build and
+also cover grid and interior-point scaling on other Euler nodes.
 
 ```{toctree}
 :hidden:

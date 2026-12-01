@@ -534,7 +534,7 @@ def absolute(run, platform, device, output):
     (output / f"{platform}-{device}-table.md").write_text("\n".join(lines) + "\n")
 
 
-def campaign(data, platform, output):
+def campaign(data, platform, output, cpu_table=None):
     """Every chart and table for one platform extract."""
     output.mkdir(parents=True, exist_ok=True)
     run = Campaign(data)
@@ -548,7 +548,7 @@ def campaign(data, platform, output):
         family_grid(run, platform, device, output)
         variant_grid(run, platform, device, output)
         (output / f"{platform}-{device}-agreement.md").write_text(agreement_table(run, device))
-        (output / f"{platform}-{device}-times.md").write_text(times_table(run, device))
+        (output / f"{platform}-{device}-times.md").write_text(times_table(cpu_table if cpu_table is not None and device == "cpu" else run, device))
     if "scaling" in data:
         scaling_chart(data, platform, output)
 
@@ -593,6 +593,41 @@ def scaling_profile(path, output):
     (output / f"{name}-table.md").write_text("\n".join(lines) + "\n")
 
 
+def leomed_cpu_table(directory, data):
+    """Combine the headline CPU series with the later full-matrix family runs."""
+    later = []
+    for name in ("leomed-20261117-rchol-10019793", "leomed-20261117-10019826",
+                 "leomed-20261117-10019827", "leomed-20261118-10030941"):
+        later.extend(read_cells(directory / f"{name}.csv", data["tolerance"]))
+    covered = {(c["matrix"], c["solver"], c["device"]) for c in later}
+    original = [c for c in data["cells"] if c["status"] != "missing"
+                or (c["matrix"], c["solver"], c["device"]) not in covered]
+    # The headline extract supplies dimensions for every matrix. Some follow-up
+    # rows with unsuccessful outcomes do not repeat those dimensions.
+    return Campaign({**data, "cells": later + original})
+
+
+def skitter_cpu_table(directory):
+    """Show the EPYC 7742 grid of outcomes, filling only previously missing cells."""
+    observations = {}
+    for stem in ("euler-21174263-cpp-scaling", "euler-21174263-status-coverage",
+                 "euler-20261117-21205904", "euler-20261117-21205906", "euler-20261119-21589131"):
+        for c in read_cells(directory / f"{stem}.csv", 1e-8):
+            key = c["threads"], series_label(c)
+            if key in observations and observations[key]["status"] != "missing":
+                raise ValueError(f"Overlapping Skitter measurements for {key}")
+            observations[key] = c
+    labels = sorted({label for _, label in observations})
+    lines = ["| Threads | " + " | ".join(labels) + " |", "|---:" * (len(labels) + 1) + "|"]
+    for threads in sorted({t for t, _ in observations}):
+        values = []
+        for label in labels:
+            c = observations[threads, label]
+            values.append(f"{c['setup_s'] + c['solve_s']:.3g}" if good(c) else MARKS[c["status"]])
+        lines.append("| " + " | ".join([str(threads), *values]) + " |")
+    return "\n".join(lines) + "\n"
+
+
 def campaigns(directory, output):
     """Render every docs/performance/<platform>-<date>.json campaign header and its CSV files."""
     for path in sorted(directory.glob("*-2*.json")):
@@ -601,7 +636,11 @@ def campaigns(directory, output):
             if json.loads(path.read_text()).get("kind") in ("scaling", "records"):
                 scaling_profile(path, output)
             else:
-                campaign(load(path), platform, output)
+                data = load(path)
+                table = leomed_cpu_table(directory, data) if path.stem == "leomed-20261114" else None
+                campaign(data, platform, output, cpu_table=table)
+                if path.stem == "euler-20261031":
+                    (output / "euler-skitter-cpu-times.md").write_text(skitter_cpu_table(directory))
 
 
 def render(report_paths, output, revision=None):

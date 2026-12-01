@@ -4,15 +4,17 @@ ETH LeoMed nodes: AMD EPYC Milan with 28 virtual cores per node, and one
 NVIDIA RTX 4090 (24 GB) for the CUDA series. Headline CPU series use 28 threads on a
 whole node.
 
-The headline results are from 14 November 2026 at revision `7dee3a3a`.
-A dash means unmeasured. These gaps are excluded from comparisons and win counts.
-For RCHOL and Laplacians.jl, see the
-[separate follow-up measurements](performance-leomed-followups.md).
+The CPU table combines results from 14–18 November 2026 at revision
+`7dee3a3a`. It shows setup and solve times for the fastest qualifying
+variant of each family on each matrix. When none qualified, it shows the outcome.
+The CUDA table and the comparison charts use the 14 November campaign.
 
 Competitors are capped at 20 times apxchol's fastest setup + solve time on the
 same matrix and device, or 30 s if that is longer. A run over the cap is shown
 as `cap`, not as a time. Other labels: `fail` (failed), `oom` (out of memory),
 `nc` (did not converge) and `n/a` (input not supported).
+
+A dash denotes an unmeasured cell and contributes no win or ratio.
 
 An asterisk (`*`) marks a time whose setup includes input adaptation by the
 benchmark. The benchmark finds connected components, pins one vertex per
@@ -22,6 +24,17 @@ of setup.
 
 ## CPU
 
+RCHOL and ParAC were measured on 17 November, and Laplacians.jl on
+18 November. The other columns were measured on 14 November. The later
+runs used a 28-vCPU node. RCHOL needed a different compiler and physical
+core placement was unverified. [Per-variant results and methods](performance-leomed-followups.md)
+give the toolchains, input preparation and repetition counts.
+
+```{include} performance/leomed-cpu-times.md
+```
+
+### Within-campaign comparisons
+
 ![LeoMed CPU: apxchol speedup by solver family and matrix](performance/leomed-cpu-families.svg)
 
 {download}`Full-size CPU chart <performance/leomed-cpu-families.svg>`
@@ -29,9 +42,6 @@ of setup.
 ![LeoMed CPU: every variant on every matrix](performance/leomed-cpu-variants.svg)
 
 ```{include} performance/leomed-cpu-agreement.md
-```
-
-```{include} performance/leomed-cpu-times.md
 ```
 
 ## CUDA
@@ -48,7 +58,7 @@ of setup.
 
 ## Follow-up measurements
 
-RCHOL and Laplacians.jl had no timings in the headline CPU table. Separate runs produced 30 qualifying timings out of 54 configurations for each family. The later runs also cover shared-input ParAC and CPU thread scaling. [Timings, outcomes and methods](performance-leomed-followups.md).
+The RCHOL and Laplacians.jl columns each draw on 30 qualifying timings across 54 configurations. The later runs also cover shared-input ParAC and CPU thread scaling. [Timings, outcomes and methods](performance-leomed-followups.md).
 
 ```{toctree}
 :hidden:

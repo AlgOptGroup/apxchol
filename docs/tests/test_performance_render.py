@@ -26,6 +26,18 @@ class AdaptedTimesTest(unittest.TestCase):
             cell("amgcl", "", 2.0, 2.0, 0.5),
             cell("rchol", "", 3.0, 3.0, 0.0)]}
 
+    def test_completed_campaign_tables(self):
+        directory = Path(__file__).parents[1] / "performance"
+        data = self.p.load(directory / "leomed-20261114.json")
+        table = self.p.times_table(self.p.leomed_cpu_table(directory, data), "cpu")
+        self.assertIn("ParAC setup", table.splitlines()[0])
+        self.assertEqual(sum(line.startswith("|") for line in table.splitlines()), 29)
+        self.assertNotIn("—", table)
+        skitter = self.p.skitter_cpu_table(directory)
+        self.assertEqual(len(skitter.splitlines()), 10)
+        self.assertEqual(skitter.count("t/o"), 8)
+        self.assertNotIn("—", skitter)
+
     def test_adapted(self):
         self.assertTrue(self.p.adapted({"adapt_s": 0.5}))
         for value in (0.0, None):
