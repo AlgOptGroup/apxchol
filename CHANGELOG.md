@@ -7,6 +7,7 @@ Full history: <https://github.com/AlgOptGroup/apxchol/compare/v1.0.0...main>
 ## 1.0.0
 
 ### Solver and factorization
+- CPU factorization now uses the same lower-triangle coefficients as the solve when deciding whether a component is grounded.
 - New experimental trace-cycle clique sampler (`factor_options::experimental.sampler`) on CPU, CUDA and Metal. GKS stays the default. Metal setup builds trace-cycle factors on the device without the exact-core rule. On an M1 Max, Metal builds trace-cycle factors 1.1 to 1.7 times slower than GKS factors, but setup plus batched solve is faster than with a Metal-built GKS factor from 8 right-hand sides on 10 of 12 test matrices. A trace-cycle factor built on the CPU reaches that only from 32 right-hand sides.
 - One-call solves with many right-hand sides use the trace-cycle sampler: Python `apxchol.solve`, MATLAB/Octave `apxchol_solve` and the CLI with an `--rhs` matrix, from 16 columns when the backend predicted before the matrix is checked is CPU or CUDA and from 8 when it is Metal. On CPU and CUDA its setup costs 1.0 to 1.5 times GKS's and it needs fewer iterations per column. Over 11 benchmark and IPM matrices, setup plus a 16-column solve takes 0.62 to 0.97 of the GKS time on CPU (one EPYC 9654 node, 32 threads) and 0.78 to 0.94 on 9 of them on CUDA (one RTX 4090), with coAuthorsDBLP at 1.03 and apache2 at 1.13. Kronecker and R-MAT graphs, where GKS already converges in 10 to 14 iterations, take up to 12% (CPU) and 23% (CUDA) longer. Reusable solvers (`factorize`, `apxchol_solver`) keep GKS, so results change only for these one-call solves.
 - Faster setup: one AoS graph throughout factorization, incremental degrees, and parallel residual sparsification.
@@ -73,7 +74,7 @@ Full history: <https://github.com/AlgOptGroup/apxchol/compare/v1.0.0...main>
 - Breaking: `solve_options::keep_factor` and the Python and MATLAB/Octave `keep_factor` option are removed; `solver::factor()`, Python `chol()`/`P`/`factor_nnz` and `save()` use the installed factor, the preconditioner actually used after dropping and storage rounding.
 - Breaking: `solver::factor()` returns a `factorization` by value, with new `storage` and `scale` members describing FP32 or scaled FP16 storage; adopting such a factor reinstalls it exactly.
 - Breaking: Python `chol()` returns a float64 matrix; for a Laplacian the last row and column are empty.
-- Breaking: solver archive version 1 stores the installed factor and its storage precision; `load()` takes storage and dropping from the file and reproduces the saved solver's solves bit for bit on the same backend and thread count.
+- Breaking: solver archive version 1 stores the installed factor and its storage precision. `load()` restores both from the file. See the [archive guide](docs/serialization.md) for rounding on each backend.
 - Breaking: the `APXCHOL_POOL_FP32` build option is removed; graph weights are always stored in FP32, as in default builds.
 - Breaking: `apxchol::generate_test_rhs` is removed; build the right-hand side in the caller.
 - Breaking: the per-stage timing tree leaves the public API: `checkpoint`, `solve_options::collect_timings`, the `timings` members of `solve_result` and `batch_solve_result`, the `checkpoint*` parameters of the `solver` constructors and `factorize`, and the `solver::solve(b, solve_result&, ...)` overload are removed.
@@ -119,15 +120,19 @@ Full history: <https://github.com/AlgOptGroup/apxchol/compare/v1.0.0...main>
 - Adapting singular or disconnected Laplacians for solvers that cannot take them (component discovery, Dirichlet pins, component splitting) is charged only to those solvers, runs in parallel and is reported within setup as a new `adapt_s` column. apxchol and Laplacians.jl AC take components natively and pay none.
 
 ### Documentation
+- The performance charts report speedups only where both solvers have comparable timings.
 - CLI help groups input, solve and setup options. The website links to the repository and shows a version selector only when release snapshots exist.
+- The precision guide summarizes backend defaults and how FP16 column scaling works.
 - The website separates user and developer guides, adds installation, quick start, examples, changelog and citing pages, and marks development pages with a banner.
 - The precision guide states when results are reproducible and that a release may change results, within the documented precision, for measured speed or memory gains.
 - Clearer messages for a solver used by 2 threads at once, an archive from a newer version, and positive off-diagonal input entries.
 - Errors for an invalid tolerance, iteration budget, thread count or backend, an unsupported GPU request and a missing Metal device start with `apxchol:` and name the next step.
 - A new Input formats page shows how to pass matrices from Eigen, SuiteSparse/CHOLMOD, SciPy, MATLAB/Octave, raw CSR/CSC arrays and Matrix Market files; CI builds and runs its examples.
 - The Performance page has a page per platform: Euler and LeoMed (x86_64, CUDA), Daint (ARM64, CUDA) and Apple M1 Max (Metal).
+- Euler and LeoMed now link to separate pages for follow-up measurements.
 
 ### Fixes
+- Python converts integer sparse coefficients to float64 before summing duplicates. Previously, two uint8 entries of 200 and 100 could wrap to 44.
 - The CLI reports "matrix is empty" and exits 2 for a dense (array) input with no rows or columns, instead of crashing with SIGFPE while reading it.
 - Reported residuals are now correct on early solve exits.
 - Fixed SDDM misclassification of exact Laplacians.

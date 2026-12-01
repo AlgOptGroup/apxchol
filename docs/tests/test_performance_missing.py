@@ -21,13 +21,30 @@ class MissingMeasurements(unittest.TestCase):
         self.assertEqual(self.campaign().family_cell('cpu', 'AMGCL', 'grid'), (None, None, '—'))
     def test_actual_failure_is_retained(self):
         self.other['status'] = 'failed'
-        self.assertEqual(self.campaign().family_cell('cpu', 'AMGCL', 'grid')[0], self.p.UNFINISHED)
+        self.assertEqual(self.campaign().family_cell('cpu', 'AMGCL', 'grid'), (None, None, 'fail'))
     def test_pending_variant_prevents_all_failed_claim(self):
         self.rows.append(dict(self.other, config='other', status='failed'))
         self.assertIsNone(self.campaign().family_cell('cpu', 'AMGCL', 'grid')[0])
     def test_completed_result_is_still_compared(self):
         self.other.update(status='complete', setup_s=2., solve_s=2., rel_res=1e-9, meets_tolerance=True)
         self.assertEqual(self.campaign().family_cell('cpu', 'AMGCL', 'grid')[0], 2.)
+    def test_family_median_uses_only_measured_pairs(self):
+        self.other.update(status='oom')
+        self.rows.extend([dict(self.reference, matrix='grid2'),
+                          dict(self.other, matrix='grid2', status='complete', meets_tolerance=True,
+                               setup_s=2., solve_s=2.)])
+        with tempfile.TemporaryDirectory() as directory:
+            self.p.family_chart(self.campaign(), 'test', Path(directory))
+            svg = (Path(directory) / 'test-families.svg').read_text()
+            self.assertIn('CPU 2× (1/2)', svg)
+
+    def test_own_rhs_only_appears_in_descriptive_times(self):
+        self.other.update(solver='parac', variant='own RHS', status='complete',
+                          setup_s=2., solve_s=2., meets_tolerance=True)
+        run = self.campaign()
+        self.assertEqual(run.family_cell('cpu', 'ParAC', 'grid'), (None, None, 'protocol'))
+        self.assertEqual(run.family_cell('cpu', 'ParAC', 'grid', matched=False)[0], 2.)
+
     def test_empty_panels_are_labelled(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
@@ -35,7 +52,7 @@ class MissingMeasurements(unittest.TestCase):
             self.p.best_other_chart(self.campaign(), 'test', output)
             self.assertIn('no comparable results', (output / 'test-families.svg').read_text())
             self.assertIn('No comparable results', (output / 'test-best-other.svg').read_text())
-            self.assertNotIn('no measured competitor finished', (output / 'test-best-other.svg').read_text())
+            self.assertNotIn('only apxchol qualified', (output / 'test-best-other.svg').read_text())
     def test_missing_reference_is_labelled(self):
         self.reference.update(status='missing', meets_tolerance=False)
         with tempfile.TemporaryDirectory() as directory:
@@ -47,12 +64,14 @@ class MissingMeasurements(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
             self.p.best_other_chart(self.campaign(), 'test', output)
-            self.assertIn('no measured competitor finished', (output / 'test-best-other.svg').read_text())
+            chart = (output / 'test-best-other.svg').read_text()
+            self.assertIn('only apxchol qualified: 1', chart)
+            self.assertIn('No comparable results', chart)
 
     def test_cap_is_not_fixed_speedup(self):
         self.other.update(status='exceeded_cap', cap_s=30.)
         run = self.campaign()
-        self.assertEqual(run.family_cell('cpu', 'AMGCL', 'grid')[0], self.p.UNFINISHED)
+        self.assertEqual(run.family_cell('cpu', 'AMGCL', 'grid')[0], None)
         self.assertEqual(run.family_cell('cpu', 'AMGCL', 'grid')[2], 'cap')
         table = self.p.times_table(run, 'cpu')
         self.assertIn('cap', table)
@@ -61,9 +80,9 @@ class MissingMeasurements(unittest.TestCase):
     def test_completed_without_tolerance_is_nonconverged_in_all_views(self):
         self.other.update(status='complete', setup_s=2., solve_s=2., rel_res=1e-5, meets_tolerance=False)
         run = self.campaign()
-        self.assertEqual(run.family_cell('cpu', 'AMGCL', 'grid'), (self.p.UNFINISHED, None, 'nc'))
+        self.assertEqual(run.family_cell('cpu', 'AMGCL', 'grid'), (None, None, 'nc'))
         self.rows.insert(1, dict(self.other, config='unsupported', status='n/a'))
-        self.assertEqual(self.campaign().family_cell('cpu', 'AMGCL', 'grid'), (self.p.UNFINISHED, None, 'nc'))
+        self.assertEqual(self.campaign().family_cell('cpu', 'AMGCL', 'grid'), (None, None, 'nc'))
         self.assertIn('| grid | 1 | 1 | nc |  |', self.p.times_table(run, 'cpu'))
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)

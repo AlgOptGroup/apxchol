@@ -85,12 +85,10 @@ at apxchol revision `1c4abb35`. Later solver changes are not measured here.
 
 ![apxchol against the fastest other solver on each matrix](docs/performance/euler-best-other.svg)
 
-Each dot is one of 27 matrices on ETH Euler, once for the AMD EPYC CPU and once
-for the RTX 4090: how much faster apxchol's setup + solve is than the fastest
-other solver on that matrix and device. In this campaign, apxchol leads on
-linear programs and most social graphs, and is close to algebraic multigrid
-on grids and meshes. [Performance](docs/performance.md) has
-per-solver results, other platforms and the method.
+Each dot compares setup plus one solve on the same input. apxchol finished
+faster on 16 of 27 CPU pairs and 15 of 26 CUDA pairs. Only apxchol qualified
+on the remaining CUDA matrix.
+[See the method and data for this revision](docs/performance.md).
 
 ## Learn more
 
@@ -105,7 +103,9 @@ Gao–Kyng–Spielman ([2023](https://arxiv.org/abs/2303.00709)) and
 Baumann–Kyng ([2024](https://dl.acm.org/doi/10.1145/3626183.3659987)).
 
 Developed at ETH Zürich. Contact: <apxchol@inf.ethz.ch>.
-[License](LICENSE) · [Citing apxchol](docs/citing.md) · [Changelog](CHANGELOG.md).
+- [License](LICENSE)
+- [Citing apxchol](docs/citing.md)
+- [Changelog](CHANGELOG.md)
 
 ## Acknowledgements
 
