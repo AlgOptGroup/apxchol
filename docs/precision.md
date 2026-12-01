@@ -175,8 +175,10 @@ Selection is deterministic for the same graph, candidates, selector state and
 actual thread team. Reusing one factor avoids the variability of rebuilding
 it; moving a host factor to a GPU does not change how it was constructed.
 
-Results are reproducible from run to run at a fixed thread count on the same
-hardware and build. Bit-for-bit reproducibility is not guaranteed across
+Solves that reuse the same prepared factor are reproducible with the same
+execution configuration, including backend, thread count, hardware and build.
+Reloading a Metal factor can change rounding, as described in the
+[archive guide](serialization.md). Bit-for-bit reproducibility is not guaranteed across
 releases: a release may change results, within the documented precision, when
 that makes setup or solves measurably faster or smaller. The changelog lists
 such changes.

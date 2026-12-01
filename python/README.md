@@ -93,11 +93,10 @@ Vector inputs have shape `(n,)`; batches have shape `(n, nrhs)`. `result.x`
 and `apply` outputs preserve that shape and use float64. Batch convergence
 fields contain one value per column.
 
-`solver.setup_seconds` is the wall-clock time the factor took to build, and
-`result.solve_seconds` that of one `solve` call, for all columns of a batch.
-Over `k` separate one-RHS calls each costs `setup_seconds / k + solve_seconds`
-on average, and one batched call of `k` columns costs
-`(setup_seconds + solve_seconds) / k` per RHS; see [judging whether reuse pays off](https://algoptgroup.github.io/apxchol/docs/usage.html#judging-whether-reuse-pays-off).
+The native timers report setup in `solver.setup_seconds` and the full batch solve
+in `result.solve_seconds`. For average time per RHS, add setup and all solve
+times, then divide by the number of columns solved. Time the Python call itself
+to include array conversion. [When reuse pays off](https://algoptgroup.github.io/apxchol/docs/usage.html#judging-whether-reuse-pays-off).
 
 An initial guess `x0` starts the solve from a known estimate:
 
@@ -116,8 +115,7 @@ The [native reference](https://algoptgroup.github.io/apxchol/docs/reference/cpp.
 compiled tolerance and iteration defaults.
 
 Overlapping inputs are copied before writing `out`. Factorization, `solve`
-and `apply` release the GIL while they run native code. Reading the input
-matrix holds it. A call made while another thread uses the same solver raises
+and `apply` release the GIL while they run native code. Keep input arrays unchanged until the call returns. A call made while another thread uses the same solver raises
 `RuntimeError`. Give each thread `copy.copy(solver)`. The copy shares the factor
 and allocates only its own workspace. On a GPU it shares the device factor
 and solves on its own CUDA stream or Metal command queue.
@@ -138,8 +136,7 @@ into place. The archive
 stores the original operator and the installed factor, the preconditioner the
 solves actually use, in its storage dtype; RHSs, initial guesses and device
 workspace are not saved. Loading reinstalls that factor exactly without
-repeating factorization, so solves match the saved solver bit for bit on the
-same backend and thread count.
+repeating factorization. See the [archive guide](https://algoptgroup.github.io/apxchol/docs/serialization.html) for backend-specific rounding.
 
 `backend="auto"` adopts on CPU; `backend="gpu"` uploads to a compatible GPU.
 The file fixes the storage dtype and dropping, so `factor_storage` and
@@ -200,8 +197,7 @@ built-in GPU solve keeps the iteration on the device.
 
 ## Export the factor
 
-`factorize` retains exportable arrays by default. Exported factor values are
-FP32, regardless of backend or internal storage:
+To export the permutation and factor:
 
 ```python
 P = solver.P                          # P[original vertex] = elimination position
