@@ -13,6 +13,7 @@
 #include <cuda_runtime.h>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <initializer_list>
 #include <stdexcept>
 #include <string>
@@ -295,7 +296,8 @@ private:
             APXCHOL_PCG_CUDA_CHECK(cudaMemcpyAsync(vectors_.p, warm.data(), vector_bytes, cudaMemcpyHostToDevice, stream_));
             // alpha=1 only for warm columns; cold p=0 and alpha=0. Their
             // iteration-zero convergence check is suppressed by finalize.
-            commands.step(detail::gpu_pcg::operation::multiply);
+            cuda_pcg_kernels::step<Columns>(stream_, detail::gpu_pcg::operation::multiply, n_,
+                vectors_, op_->matrix, spmv_lanes_);
             commands.step(detail::gpu_pcg::operation::residual);
             commands.finalize(detail::gpu_pcg::kFinalizeCheck, 0);
         }
@@ -353,6 +355,22 @@ private:
             cuda_pcg_kernels::finalize<Columns>(s.stream_, s.vectors_.partial, blocks, s.vectors_.state, mode, it, bnorm);
         }
         void step(detail::gpu_pcg::operation op) const {
+            if constexpr (Columns == 32) {
+                if (op == detail::gpu_pcg::operation::multiply && s.spmv_lanes_ == 32 &&
+                    !s.op_->matrix.fp32 && s.n_ <= (1 << 20)) {
+                    std::call_once(s.op_->subtotal_once, [&] {
+                        s.op_->subtotals = cuda_pcg_kernels::build_subtotals(
+                            static_cast<int>(s.n_), s.op_->matrix);
+                    });
+                    if (s.op_->subtotals) {
+                        if (!s.subtotal_flags_)
+                            APXCHOL_PCG_CUDA_CHECK(cudaMalloc(&s.subtotal_flags_, 2 * sizeof(unsigned)));
+                        cuda_pcg_kernels::multiply_subtotals(s.stream_, static_cast<int>(s.n_),
+                            s.vectors_, s.op_->matrix, *s.op_->subtotals, s.subtotal_flags_);
+                        return;
+                    }
+                }
+            }
             cuda_pcg_kernels::step<Columns>(s.stream_, op, s.n_, s.vectors_, s.op_->matrix, s.spmv_lanes_);
         }
         template<class Record>
@@ -427,6 +445,8 @@ private:
         // A failed setup may own arrays before ready_ becomes true.
         const detail::cuda_device_scope device(device_, device_ >= 0);
         release_workspace(vectors_, h_state_);
+        if (subtotal_flags_) (void)cudaFree(subtotal_flags_);
+        subtotal_flags_ = nullptr;
         if (stream_) (void)cudaStreamDestroy(stream_);
         stream_ = nullptr;
         op_.reset();
@@ -445,11 +465,14 @@ private:
         std::vector<node_index> perm;
         // gpu_scaling::reference_scale, fixed at setup.
         double fp32_reference = 1.0;
+        mutable std::once_flag subtotal_once;
+        mutable std::shared_ptr<const cuda_pcg_kernels::subtotal_operator> subtotals;
         operator_storage() = default;
         operator_storage(const operator_storage&) = delete;
         operator_storage& operator=(const operator_storage&) = delete;
         ~operator_storage() {
             const detail::cuda_device_scope scope(device, device >= 0);
+            subtotals.reset();
             for (void* pointer : std::initializer_list<void*>{matrix.row_ptr, matrix.col_idx,
                     matrix.values_f64, matrix.values_f32, matrix.row_map})
                 if (pointer) (void)cudaFree(pointer);
@@ -463,6 +486,7 @@ private:
     bool narrow_ = false; // The workspace holds the FP32 preconditioned residual.
     std::shared_ptr<const operator_storage> op_;
     // Per-copy: the solve stream, vectors and host-visible exit state.
+    unsigned* subtotal_flags_ = nullptr;
     cudaStream_t stream_ = nullptr;
     cuda_pcg_kernels::workspace vectors_{};
     cuda_pcg_kernels::solve_state* h_state_ = nullptr;

@@ -1,4 +1,5 @@
 #include "cuda_buffer.cuh"
+#include "cuda_subtotal_plan.h"
 #include "apxchol/solver/pcg_cuda_kernels.h"
 #include "apxchol/solver/detail/gpu_pcg.h"
 #include "apxchol/solver/detail/cuda_error.h"
@@ -504,5 +505,7 @@ bool try_build_permuted_operator_csr(
     output.fp32 = fp32;
     return true;
 }
+
+#include "cuda_subtotal.inc"
 
 } // namespace apxchol::detail::cuda_pcg_kernels

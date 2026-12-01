@@ -45,7 +45,7 @@ Run focused regressions first, then the relevant suite. CUDA and Metal correctne
 - `solve_backend` (`automatic`, `cpu`, `gpu`) fixes one complete setup/solve route before setup. Explicit GPU requests fail for unsupported options, input or devices. Once selected, errors never retry on another route. Report the selected route in results and CLI output.
 - `solver`'s CPU route, including `apply` inside an external Krylov solver, and public `factorize()` stay on CPU in GPU builds and must not initialize CUDA (`SolveRoutes.ExplicitCpuDoesNotPrewarm`). Disabled or pristine GPU lifetimes must not initialize CUDA either.
 - `backend_available()` checks build/device availability, not compatibility with every solver option. CPU and automatic queries never initialize a GPU.
-- CUDA and Metal construct new factors on device or upload an explicitly supplied host factor. Operator preparation and PCG remain on device. They require compressed, sorted, unique, fully paired CSC input; automatic selection uses CPU otherwise. They report a recomputed FP64 residual against the original operator, with verification inside Solve timing.
+- CUDA and Metal construct new factors on device or upload an explicitly supplied host factor. Operator conversion and PCG remain on device. CUDA can build an optional host plan for sharing repeated matrix entries in 32-column recurrence products (`src/cuda_subtotal_plan.h`, `src/cuda_subtotal.inc`). Its construction and upload belong to first-use Solve time, and its immutable device arrays are shared by solver copies. GPU routes require compressed, sorted, unique, fully paired CSC input. Automatic selection uses CPU otherwise. Both routes report a recomputed FP64 residual against the original operator, with verification inside Solve timing.
 
 ## Determinism and numerical invariants
 
@@ -55,7 +55,7 @@ Run focused regressions first, then the relevant suite. CUDA and Metal correctne
 - Canonical neighbors sort by weight, then vertex. Preserve ordered duplicate sums, exact cumulative weights, `upper_bound` sampling and per-elimination random streams.
 - OpenMP work uses the actual team size, never the requested one; every logical range must execute under reduced or nested teams. Caller-operator loops split work with `detail::work_balanced_range`; reductions stay thread-ordered.
 - Partitioner conflict resolution is deterministic for a given graph, context and team size. Symmetric-input pairing shortcuts must preserve results bit for bit. Prune skipping must retain its full-walk audit for hidden eligible vertices; it need not reproduce the same factor as full pruning.
-- Residual importance normalization uses fixed ordered 16,384-item partials, invariant to thread count. `detail::vec` reductions (norms, sums, means) use fixed 8,192-element blocks summed in block order, also invariant to thread count. Same-graph selection and same-factor solves are deterministic; independently rebuilt parallel factors need not be identical (see `docs/precision.md`).
+- Residual importance normalization uses fixed ordered 16,384-item partials, invariant to thread count. `detail::vec` reductions (norms, sums, means) use fixed 8,192-element blocks summed in block order, also invariant to thread count. Same-graph selection and same-factor solves are deterministic for the same panel width and selected multiply path. Available memory can change CUDA plan admission after a reload. Independently rebuilt parallel factors need not be identical (see `docs/precision.md`).
 - GPU selection guarantees independence and progress, not the CPU's selected set; GPU floating folds may differ from CPU while preserving the sampling law.
 
 ## Memory invariants
@@ -72,7 +72,7 @@ Run focused regressions first, then the relevant suite. CUDA and Metal correctne
 | CPU triangular solves, storage | `SpTRSV*`, `CriticalSchedule.*`, `BigAlloc.*`, `FP16.*`, `LowPrec*`, `FactorStorage.*` |
 | Root embedding | `tests/cmake_subdirectory`, with default options and with tests ON / CLI OFF; GPU parents enable CUDA or OBJCXX before adding the root |
 | Operators, input, routes, owners | `Operator*`, `MMatrixLumping.*`, `PermutedOperator.*`, `MtxInput*`, `AdjacencyInputRegression.*`, `SolveRoutes.*`, `Solve*`, `Solver.*`, `Checkpoint.*` |
-| CUDA | `Gpu*`, `CudaDeviceScope.*`, `gpu_factor_finalize_leak_check` and `gpu_factor_setup_initcheck` (with compute-sanitizer) |
+| CUDA | `Gpu*`, `CudaSubtotal*`, `CudaDeviceScope.*`, `gpu_factor_finalize_leak_check` and `gpu_factor_setup_initcheck` (with compute-sanitizer) |
 | Metal | `Metal*`, `GpuDataflowPlan.*`; also under `MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1` |
 | Benchmark harness | `benchmarks/tests` (unittest) and the benchmark project's CTest contracts |
 

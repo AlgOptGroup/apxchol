@@ -38,10 +38,18 @@ the current solution within the remaining iteration budget. Numerical breakdown
 does not restart. Check the returned `converged` flag. CUDA retains one extra
 FP64 RHS vector per allocated panel column for verification.
 
-CUDA adds each column's sums in a fixed order that depends on the panel width.
+CUDA adds each column's sums in a fixed order that depends on the panel width
+and selected matrix multiply.
 A right-hand side solved alone and the same one solved in a panel both reach
 the tolerance, but the solutions can differ in the last digits and the
 iteration counts by one.
+
+For eligible 32-column panels, CUDA reuses sums of repeated off-diagonal entries
+across matrix rows. It prepares an additional plan on first use and shares it
+across solver copies. Building the plan costs host work and device memory.
+Its selection depends on the operator and available device memory, so reloading
+a solver can change the addition order even at the same panel width. The final
+residual check always uses the original operator.
 
 CPU panels add each row's terms in stored order at every width. The compiler
 may contract the multiply-adds of 2- and 4-column panels differently from
@@ -119,7 +127,9 @@ timing. A Metal solver reloaded from a [saved archive](serialization.md) is
 therefore as precise and as fast as the original and takes the same number of
 iterations, but agrees with it to FP32 rounding rather than bit for bit: about
 3e-7 relative for preconditioner applications and 5e-10 for solutions on the
-large matrices measured. CPU and CUDA reloads are bit-identical.
+large matrices measured. CPU reloads are bit-identical at the same thread count.
+CUDA reloads also require the same panel width and matrix multiply path for
+bit-identical solves.
 
 Metal factorizes [supported inputs](usage.md#native-gpu-input-and-options) on the device and prepares FP32 or scaled FP16 solve storage with compensated dropping. [The solver](usage.md#reuse-batches-and-initial-guesses) accepts vector or matrix right-hand sides, reusing its factor and workspace.
 

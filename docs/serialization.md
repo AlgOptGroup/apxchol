@@ -35,7 +35,9 @@ The file stores the factor after dropping and storage rounding, with its storage
 
 `factor_storage` and `drop_tolerance` have no effect: the file fixes both. Construction options such as the seed, partitioner and lumping are already represented in the saved factor.
 
-A loaded solver is as precise and as fast as the one that saved it: it solves in the same number of iterations and in the same time. On CPU and CUDA it gives bit-identical solves at the same thread count. On Metal, setup orders each forward-solve row by thread timing, so a reloaded solver agrees with the original to FP32 rounding: preconditioner applications agree to 3e-7 relative on large grids, ecology2, G3_circuit and com-Youtube, and solutions to 5e-10. CPU, CUDA and Metal use one stored form, so a file saved by one backend loads on another; their kernels round differently, so solutions agree to the solve tolerance rather than bit for bit.
+Loading restores the stored factor and original operator. CPU solves are bit-identical at the same thread count. CUDA also requires the same panel width and matrix multiply path. Its optional plan for sharing repeated matrix entries is rebuilt on first use and depends on available device memory. A different path can change solution bits, iteration counts and runtime. The original-system residual check still determines convergence.
+
+On Metal, setup orders each forward-solve row by thread timing, so a reloaded solver agrees with the original to FP32 rounding: preconditioner applications agree to 3e-7 relative on large grids, ecology2, G3_circuit and com-Youtube, and solutions to 5e-10. CPU, CUDA and Metal use one stored form, so a file saved by one backend loads on another. Their kernels round differently, so solutions agree to the solve tolerance rather than bit for bit.
 
 ## Stored preconditioner
 

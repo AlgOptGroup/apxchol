@@ -27,6 +27,7 @@ add_executable(unit_tests
         test_gpu_owned_identity.cpp
         test_gpu_repair_cascade.cpp
         test_gpu_operator_csr.cpp
+        test_cuda_subtotal.cpp
         test_gpu_pcg.cpp
         test_sptrsv_memory.cpp
         test_sptrsv_levelset.cpp
