@@ -288,7 +288,7 @@ def family_chart(run, platform, output):
 def best_other_chart(run, platform, output):
     """Each matrix: apxchol against whichever other solver was fastest on it."""
     devices = [d for d in run.devices if run.families(d)]
-    fig, axes = plt.subplots(1, len(devices), figsize=(4.9 * len(devices), 3.3), sharey=True, layout="constrained",
+    fig, axes = plt.subplots(1, len(devices), figsize=(4.9 * len(devices), 3.3), sharex=True, sharey=True, layout="constrained",
                              squeeze=False)
     winners = collections.Counter()
     for ax, device in zip(axes[0], devices):
