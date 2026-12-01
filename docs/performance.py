@@ -292,11 +292,20 @@ def best_other_chart(run, platform, output):
                              squeeze=False)
     winners = collections.Counter()
     for ax, device in zip(axes[0], devices):
-        compared = 0
+        compared = only_apxchol = 0
         for matrix in run.matrices:
-            options = [(v, f) for f in run.families(device)
-                       for v in [run.family_cell(device, f, matrix)[0]] if v is not None]
+            options = []
+            marks = set()
+            for family in run.families(device):
+                ratio, _, mark = run.family_cell(device, family, matrix)
+                if ratio is None:
+                    marks.add(mark)
+                else:
+                    options.append((ratio, family))
             if not options:
+                # Missing measurements cannot establish a completion win.
+                if "—" not in marks and marks.intersection({"cap", "oom", "nc", "fail", "t/o"}):
+                    only_apxchol += 1
                 continue
             compared += 1
             value, family = min(options)
@@ -309,7 +318,10 @@ def best_other_chart(run, platform, output):
             ax.text(.5, .5, "No comparable results", transform=ax.transAxes, ha="center", va="center", color=MUTED)
         ax.set_yticks(range(len(CLASSES)), list(CLASSES.values()))
         ax.set_ylim(len(CLASSES) - .5, -.5)
-        ax.set_title(DEVICES[device], loc="left", fontsize=10)
+        title = DEVICES[device]
+        if only_apxchol:
+            title += f" (only apxchol qualified: {only_apxchol})"
+        ax.set_title(title, loc="left", fontsize=10)
         log_axis(ax, "Competitor time / apxchol time")
     handles = [plt.Line2D([], [], marker="o", linestyle="", color=c, label=f) for f, c in FAMILY_COLORS.items()
                if f in winners]

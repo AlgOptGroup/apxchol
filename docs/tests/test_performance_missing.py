@@ -21,7 +21,7 @@ class MissingMeasurements(unittest.TestCase):
         self.assertEqual(self.campaign().family_cell('cpu', 'AMGCL', 'grid'), (None, None, '—'))
     def test_actual_failure_is_retained(self):
         self.other['status'] = 'failed'
-        self.assertEqual(self.campaign().family_cell('cpu', 'AMGCL', 'grid')[0], None)
+        self.assertEqual(self.campaign().family_cell('cpu', 'AMGCL', 'grid'), (None, None, 'fail'))
     def test_pending_variant_prevents_all_failed_claim(self):
         self.rows.append(dict(self.other, config='other', status='failed'))
         self.assertIsNone(self.campaign().family_cell('cpu', 'AMGCL', 'grid')[0])
@@ -52,7 +52,7 @@ class MissingMeasurements(unittest.TestCase):
             self.p.best_other_chart(self.campaign(), 'test', output)
             self.assertIn('no comparable results', (output / 'test-families.svg').read_text())
             self.assertIn('No comparable results', (output / 'test-best-other.svg').read_text())
-            self.assertNotIn('no measured competitor finished', (output / 'test-best-other.svg').read_text())
+            self.assertNotIn('only apxchol qualified', (output / 'test-best-other.svg').read_text())
     def test_missing_reference_is_labelled(self):
         self.reference.update(status='missing', meets_tolerance=False)
         with tempfile.TemporaryDirectory() as directory:
@@ -64,7 +64,9 @@ class MissingMeasurements(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
             self.p.best_other_chart(self.campaign(), 'test', output)
-            self.assertIn('No comparable results', (output / 'test-best-other.svg').read_text())
+            chart = (output / 'test-best-other.svg').read_text()
+            self.assertIn('only apxchol qualified: 1', chart)
+            self.assertIn('No comparable results', chart)
 
     def test_cap_is_not_fixed_speedup(self):
         self.other.update(status='exceeded_cap', cap_s=30.)

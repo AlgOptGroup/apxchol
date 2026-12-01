@@ -92,7 +92,8 @@ at apxchol revision `1c4abb35`. Later solver changes are not measured here.
 Each dot compares setup plus one solve on the same input. apxchol finished
 faster on 16 of 27 CPU pairs and 15 of 26 CUDA pairs. Only apxchol qualified
 on the remaining CUDA matrix.
-[See the timings and method](https://algoptgroup.github.io/apxchol/docs/performance.html).
+[Method and data for this revision](docs/performance.md) and
+[rendered development charts](https://algoptgroup.github.io/apxchol/dev/docs/performance.html).
 
 ## Learn more
 
