@@ -92,6 +92,8 @@ The table combines all 40 Skitter configurations on the EPYC 7742. Numbers are
 setup plus one solve in seconds. ParAC reached the time limit during preparation
 at each thread count (`t/o`). The later allocations supplied the one- and
 two-thread measurements and the four-thread BoomerAMG measurement.
+The runs used separate builds and allocations. The 1-, 2- and 4-thread
+ParAC attempts ran on another node.
 
 ```{include} performance/euler-skitter-cpu-times.md
 ```

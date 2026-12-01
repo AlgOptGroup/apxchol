@@ -36,6 +36,7 @@ class AdaptedTimesTest(unittest.TestCase):
         skitter = self.p.skitter_cpu_table(directory)
         self.assertEqual(len(skitter.splitlines()), 10)
         self.assertEqual(skitter.count("t/o"), 8)
+        self.assertIn("\\*", skitter)
         self.assertNotIn("—", skitter)
 
     def test_adapted(self):

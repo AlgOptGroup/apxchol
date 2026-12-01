@@ -12,7 +12,7 @@ The CUDA table and the comparison charts use the 14 November campaign.
 Competitors are capped at 20 times apxchol's fastest setup + solve time on the
 same matrix and device, or 30 s if that is longer. A run over the cap is shown
 as `cap`, not as a time. Other labels: `fail` (failed), `oom` (out of memory),
-`nc` (did not converge) and `n/a` (input not supported).
+`nc` (did not converge), `t/o` (timeout) and `n/a` (input not supported).
 
 A dash denotes an unmeasured cell and contributes no win or ratio.
 
@@ -26,7 +26,8 @@ of setup.
 
 RCHOL and ParAC were measured on 17 November, and Laplacians.jl on
 18 November. The other columns were measured on 14 November. The later
-runs used a 28-vCPU node. RCHOL needed a different compiler and physical
+runs used a 28-vCPU node. Their caps use the apxchol reference from job
+10017196 on that node. RCHOL needed a different compiler and physical
 core placement was unverified. [Per-variant results and methods](performance-leomed-followups.md)
 give the toolchains, input preparation and repetition counts.
 

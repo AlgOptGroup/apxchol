@@ -623,7 +623,11 @@ def skitter_cpu_table(directory):
         values = []
         for label in labels:
             c = observations[threads, label]
-            values.append(f"{c['setup_s'] + c['solve_s']:.3g}" if good(c) else MARKS[c["status"]])
+            if good(c):
+                star = "\\*" if adapted(c) else ""
+                values.append(f"{c['setup_s'] + c['solve_s']:.3g}{star}")
+            else:
+                values.append(MARKS[c["status"]])
         lines.append("| " + " | ".join([str(threads), *values]) + " |")
     return "\n".join(lines) + "\n"
 
