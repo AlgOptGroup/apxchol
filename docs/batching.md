@@ -15,9 +15,9 @@ has its own convergence result. See the [Python batch interface](../python/READM
 and [C++ matrix solve](reference/cpp.md#reusable-solver) for shapes, output storage
 and initial guesses. [MATLAB/Octave](../octave/README.md) also accepts matrix RHSs.
 
-One-call solves (Python `apxchol.solve`, MATLAB/Octave `apxchol_solve` and
-the CLI with an `--rhs` matrix) use the trace-cycle sampler for 16 or more
-RHS columns on CPU or CUDA, or 8 or more on Metal. With automatic backend
+Python `apxchol.solve` and the CLI with an `--rhs` matrix use the trace-cycle
+sampler from 16 columns on CPU or CUDA and 8 on Metal. MATLAB/Octave
+`apxchol_solve` runs on CPU and uses the 16-column threshold. With automatic backend
 selection (`--backend auto` in the CLI), the threshold follows the backend
 predicted before matrix validation. Sampler selection does not check whether
 setup fits in device memory.
