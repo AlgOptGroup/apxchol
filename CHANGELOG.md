@@ -115,6 +115,7 @@
 - Adapting singular or disconnected Laplacians for solvers that cannot take them (component discovery, Dirichlet pins, component splitting) is charged only to those solvers, runs in parallel and is reported within setup as a new `adapt_s` column. apxchol and Laplacians.jl AC take components natively and pay none.
 
 ### Documentation
+- The performance charts report speedups only where both solvers have comparable timings.
 - CLI help groups input, solve and setup options. The website links to the repository and shows a version selector only when release snapshots exist.
 - The website separates user and developer guides, adds installation, quick start, examples, changelog and citing pages, and marks development pages with a banner.
 - The precision guide states when results are reproducible and that a release may change results, within the documented precision, for measured speed or memory gains.
