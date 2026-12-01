@@ -3,7 +3,9 @@
 ETH Euler `eu-g6` node: 2 × AMD EPYC 9554 (64 cores each) and 8 × NVIDIA
 RTX 4090 (24 GB). CPU series use 64 threads on one socket. CMG is serial.
 The campaign planned 810 results (27 matrices × 30 solver configurations).
-Of these, 563 met the residual and time criteria and 149 were unsupported.
+563 met the 1e-8 residual tolerance within the time cap. Of the other results,
+149 were unsupported, 57 exceeded the cap, 24 failed, 11 ran out of memory
+and 6 did not converge.
 
 Competitors are capped at 20 times apxchol's fastest setup + solve time on the
 same matrix and device, and at least 30 s. A run over the cap is shown as
@@ -99,5 +101,6 @@ performance-euler-followups
 [Every result](performance/euler-20261031.csv), the
 [thread-scaling series](performance/euler-20261031-scaling.csv) and
 [what all results share](performance/euler-20261031.json): apxchol revision
-`1c4abb35`, hardware, toolchains, tolerance and the cap rule. GPU memory is not published: these runs recorded
-device-wide usage, not per-process usage.
+`1c4abb35`, hardware, toolchains, tolerance and the cap rule. The header identifies the full research extract by path and
+checksum. That extract contains the individual repeats, checksums and reasons
+for missing results. The runs recorded device-wide GPU memory use only.

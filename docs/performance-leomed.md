@@ -5,7 +5,8 @@ NVIDIA RTX 4090 (24 GB) for the CUDA series. Headline CPU series use 28 threads 
 whole node.
 
 The headline results are from 14 November 2026 at revision `7dee3a3a`.
-A dash means unmeasured. For RCHOL and Laplacians.jl, see the
+A dash means unmeasured. These gaps are excluded from comparisons and win counts.
+For RCHOL and Laplacians.jl, see the
 [separate follow-up measurements](performance-leomed-followups.md).
 
 Competitors are capped at 20 times apxchol's fastest setup + solve time on the
@@ -21,7 +22,7 @@ of setup.
 
 ## CPU
 
-![CPU speedup by solver family and matrix](performance/leomed-cpu-families.svg)
+![LeoMed CPU: apxchol speedup by solver family and matrix](performance/leomed-cpu-families.svg)
 
 {download}`Full-size CPU chart <performance/leomed-cpu-families.svg>`
 

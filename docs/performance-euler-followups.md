@@ -2,7 +2,7 @@
 
 ## November scaling follow-ups
 
-These two profiles use separate exclusive EPYC 9654 allocations and source revision `7dee3a3a`, with clang 19.1.3 and x86-64-v3. Each contains 40 measurements at the original-system tolerance of 1e-8. At 64 threads, work stays on one socket. 128 threads use 96 cores on one socket and 32 on the other. Keep these profiles separate from the historical headline results above.
+These two profiles use separate exclusive EPYC 9654 allocations and source revision `7dee3a3a`, with clang 19.1.3 and x86-64-v3. Each contains 40 measurements at the original-system tolerance of 1e-8. At 64 threads, work stays on one socket. 128 threads use 96 cores on one socket and 32 on the other. These profiles are separate from the [Euler headline comparison](performance-euler.md).
 
 C++ series use one warmup and three retained runs. ParAC uses three measured runs without a warmup. The 1,800-second limit covers the whole run, including preparation and repetitions. Setup includes measured input adaptation. BoomerAMG also includes its once-charged initialization.
 
