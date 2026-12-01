@@ -124,6 +124,7 @@
 - The Performance page has a page per platform: Euler and LeoMed (x86_64, CUDA), Daint (ARM64, CUDA) and Apple M1 Max (Metal).
 
 ### Fixes
+- Python converts integer sparse coefficients to float64 before summing duplicates. Previously, two uint8 entries of 200 and 100 could wrap to 44.
 - The CLI reports "matrix is empty" and exits 2 for a dense (array) input with no rows or columns, instead of crashing with SIGFPE while reading it.
 - Reported residuals are now correct on early solve exits.
 - Fixed SDDM misclassification of exact Laplacians.

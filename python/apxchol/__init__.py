@@ -130,9 +130,13 @@ def _to_csc(A):
         raise ValueError("A must be a scipy.sparse matrix")
     if A.shape[0] != A.shape[1]:
         raise ValueError(f"A must be square, got shape {A.shape}")
-    A = sp.csc_matrix(A)
-    if np.iscomplexobj(A.data):
+    if np.issubdtype(A.dtype, np.complexfloating):
         raise ValueError("A must be real; apxchol solves real symmetric systems")
+    # COO-to-CSC conversion can sum duplicates in the input dtype.
+    # Boolean patterns coalesce with logical OR, preserving unit weights.
+    if A.dtype != np.bool_:
+        A = A.astype(np.float64, copy=False)
+    A = sp.csc_matrix(A)
     if not A.has_canonical_format:
         # csc_matrix() shares the arrays of an already-CSC input, so
         # canonicalize a copy — the caller's matrix must not be mutated.
