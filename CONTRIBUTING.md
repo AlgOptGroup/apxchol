@@ -64,8 +64,7 @@ The site reuses the repository guides, selected C++ comments, Python docstrings
 and the CLI's `--help`. Generated files stay in `build/docs`. To use another
 CLI or output directory, pass them as positional arguments to `docs/build.py`.
 To add a page, list it in `GUIDES` in `docs/build.py` and in a `docs/index.md`
-toctree. Development builds show a banner naming the release from the
-changelog's `Unreleased (since vX.Y.Z)` heading.
+toctree. The development banner links to the latest published release.
 Documentation CI uploads an HTML preview for review. Successful main builds
 publish development documentation at `/dev/`. Each stable GitHub release saves
 its rendered HTML as `documentation.tar.gz`; reruns retain the existing snapshot.

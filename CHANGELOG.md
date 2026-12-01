@@ -6,6 +6,13 @@ Full history: <https://github.com/AlgOptGroup/apxchol/compare/v1.0.0...main>
 
 ## 1.0.0
 
+### Upgrading from 0.2.2
+
+- Python now requires 3.11 or later. Read iteration counts from `result.iterations` and set factor precision with `factor_storage`.
+- In MATLAB and Octave, pass the initial guess before the options in `apxchol_solve(A, b, rtol, maxiter, x0, options)`.
+- In C++, use `apxchol::solver` for repeated solves. Pass tolerance and the iteration limit to `solve`. Use `solver::save` and `solver::load` for factor archives.
+- The project now uses the BSD-3-Clause licence.
+
 ### Solver and factorization
 - New experimental trace-cycle clique sampler (`factor_options::experimental.sampler`) on CPU, CUDA and Metal. GKS stays the default. Metal setup builds trace-cycle factors on the device without the exact-core rule. On an M1 Max, Metal builds trace-cycle factors 1.1 to 1.7 times slower than GKS factors, but setup plus batched solve is faster than with a Metal-built GKS factor from 8 right-hand sides on 10 of 12 test matrices. A trace-cycle factor built on the CPU reaches that only from 32 right-hand sides.
 - One-call solves with many right-hand sides use the trace-cycle sampler: Python `apxchol.solve`, MATLAB/Octave `apxchol_solve` and the CLI with an `--rhs` matrix, from 16 columns when the backend predicted before the matrix is checked is CPU or CUDA and from 8 when it is Metal. On CPU and CUDA its setup costs 1.0 to 1.5 times GKS's and it needs fewer iterations per column. Over 11 benchmark and IPM matrices, setup plus a 16-column solve takes 0.62 to 0.97 of the GKS time on CPU (one EPYC 9654 node, 32 threads) and 0.78 to 0.94 on 9 of them on CUDA (one RTX 4090), with coAuthorsDBLP at 1.03 and apache2 at 1.13. Kronecker and R-MAT graphs, where GKS already converges in 10 to 14 iterations, take up to 12% (CPU) and 23% (CUDA) longer. Reusable solvers (`factorize`, `apxchol_solver`) keep GKS, so results change only for these one-call solves.
@@ -73,7 +80,7 @@ Full history: <https://github.com/AlgOptGroup/apxchol/compare/v1.0.0...main>
 - Breaking: `solve_options::keep_factor` and the Python and MATLAB/Octave `keep_factor` option are removed; `solver::factor()`, Python `chol()`/`P`/`factor_nnz` and `save()` use the installed factor, the preconditioner actually used after dropping and storage rounding.
 - Breaking: `solver::factor()` returns a `factorization` by value, with new `storage` and `scale` members describing FP32 or scaled FP16 storage; adopting such a factor reinstalls it exactly.
 - Breaking: Python `chol()` returns a float64 matrix; for a Laplacian the last row and column are empty.
-- Breaking: solver archive version 1 stores the installed factor and its storage precision; `load()` takes storage and dropping from the file and reproduces the saved solver's solves bit for bit on the same backend and thread count.
+- Breaking: solver archive version 1 stores the installed factor and its storage precision. `load()` restores both from the file. See the [archive guide](docs/serialization.md) for rounding on each backend.
 - Breaking: the `APXCHOL_POOL_FP32` build option is removed; graph weights are always stored in FP32, as in default builds.
 - Breaking: `apxchol::generate_test_rhs` is removed; build the right-hand side in the caller.
 - Breaking: the per-stage timing tree leaves the public API: `checkpoint`, `solve_options::collect_timings`, the `timings` members of `solve_result` and `batch_solve_result`, the `checkpoint*` parameters of the `solver` constructors and `factorize`, and the `solver::solve(b, solve_result&, ...)` overload are removed.

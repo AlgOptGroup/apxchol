@@ -10,7 +10,7 @@ batch = solver.solve(B, rtol=1e-8)
 assert batch.converged.all()        # solutions: batch.x
 ```
 
-This extends the [Python quick start](../README.md#quick-start); each column
+This extends the [Python quick start](../README.md#quick-start). Each column
 has its own convergence result. See the [Python batch interface](../python/README.md#reuse-batches-and-initial-guesses)
 and [C++ matrix solve](reference/cpp.md#reusable-solver) for shapes, output storage
 and initial guesses. [MATLAB/Octave](../octave/README.md) also accepts matrix RHSs.
@@ -30,14 +30,14 @@ workspace and does not guarantee that setup fits in device memory.
 ## Accounting for setup and reuse
 
 Setup is paid once per solver. For a workload with several calls, measure setup
-plus all solves; dividing that total by the number of RHSs gives the amortized
+plus all solves. Dividing that total by the number of RHSs gives the amortized
 cost per system. Measure the first batch separately from later calls because
 it can allocate reusable workspace. Batch width, matrix structure and backend
 affect the benefit, so compare the same RHS columns with separate scalar calls
 using the same prepared solver.
 
 Native batching is available on CPU, CUDA and Metal. The dated measurements
-below cover CPU and Metal; a qualified CUDA comparison is pending.
+below compare CPU and Metal.
 For reuse across processes, see [saving and loading](serialization.md).
 
 ## Larger graph: YouTube
@@ -66,10 +66,9 @@ There was no consistent setup-plus-one winner across these seeds. Batching
 helped both routes, while CPU finished the four- and sixteen-column solves
 sooner on this graph.
 
-All three YouTube blocks passed the preregistered 5% control-variation gate and
-all 768 RHS checks passed. The full campaign also included Amazon and Grid5000;
-only zero and one of their three blocks passed that gate, respectively. They
-are omitted from the charts rather than presented as reliable speedups.
+All 768 YouTube solutions met tolerance. Timing controls varied by at most 5%
+in all three YouTube blocks. None of the three Amazon blocks and only one
+Grid5000 block met that timing criterion, so the chart shows YouTube alone.
 
 Measured on **2026-10-25**, at
 [revision `871e7ee`](https://github.com/AlgOptGroup/apxchol/commit/871e7eeedfc70d51f3ea7fa043a5f7ca6eddeeb0).
