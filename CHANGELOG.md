@@ -124,6 +124,7 @@
 - Errors for an invalid tolerance, iteration budget, thread count or backend, an unsupported GPU request and a missing Metal device start with `apxchol:` and name the next step.
 - A new Input formats page shows how to pass matrices from Eigen, SuiteSparse/CHOLMOD, SciPy, MATLAB/Octave, raw CSR/CSC arrays and Matrix Market files; CI builds and runs its examples.
 - The Performance page has a page per platform: Euler and LeoMed (x86_64, CUDA), Daint (ARM64, CUDA) and Apple M1 Max (Metal).
+- Euler and LeoMed now link to separate pages for follow-up measurements.
 
 ### Fixes
 - Python converts integer sparse coefficients to float64 before summing duplicates. Previously, two uint8 entries of 200 and 100 could wrap to 44.
