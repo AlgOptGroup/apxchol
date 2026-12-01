@@ -12,21 +12,27 @@ class reference_graph {
 public:
     explicit reference_graph(const apxchol::test::sparse_matrix& A)
         : adjacent_(A.rows), excess_(A.rows) {
+        std::vector<double> diagonal(A.rows);
         for (std::int64_t col = 0; col < A.cols; ++col) {
-            double diagonal = 0, degree = 0;
             for (auto p = A.col_ptr[col]; p < A.col_ptr[col + 1]; ++p) {
                 const std::int64_t row = A.row_idx[p];
                 const double value = A.values[p];
-                if (row == col) diagonal = value;
-                else degree -= value;
+                if (row == col) diagonal[col] = value;
                 if (row <= col) continue;
-                const double weight = static_cast<float>(-value);
+                const double weight = -value;
                 adjacent_[col].push_back({static_cast<apxchol::node_index>(row), weight});
                 adjacent_[row].push_back({static_cast<apxchol::node_index>(col), weight});
                 ++edges_;
             }
-            const double excess = diagonal - degree;
-            excess_[col] = excess > diagonal * 1e-12 ? excess : 0;
+        }
+        for (std::int64_t v = 0; v < A.rows; ++v) {
+            double degree = 0;
+            for (auto& edge : adjacent_[v]) {
+                degree += edge.w;
+                edge.w = static_cast<float>(edge.w);
+            }
+            const double excess = diagonal[v] - degree;
+            excess_[v] = excess > diagonal[v] * 1e-12 ? excess : 0;
         }
     }
     auto n() const { return adjacent_.size(); }
