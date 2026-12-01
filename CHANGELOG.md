@@ -124,6 +124,7 @@
 - The Performance page has a page per platform: Euler and LeoMed (x86_64, CUDA), Daint (ARM64, CUDA) and Apple M1 Max (Metal).
 
 ### Fixes
+- Python widens sparse coefficients before summing duplicate entries to preserve integer inputs.
 - The CLI reports "matrix is empty" and exits 2 for a dense (array) input with no rows or columns, instead of crashing with SIGFPE while reading it.
 - Reported residuals are now correct on early solve exits.
 - Fixed SDDM misclassification of exact Laplacians.
