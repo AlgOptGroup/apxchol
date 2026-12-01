@@ -362,9 +362,10 @@ private:
                         s.op_->subtotals = cuda_pcg_kernels::build_subtotals(
                             static_cast<int>(s.n_), s.op_->matrix);
                     });
-                    if (s.op_->subtotals) {
-                        if (!s.subtotal_flags_)
-                            APXCHOL_PCG_CUDA_CHECK(cudaMalloc(&s.subtotal_flags_, 2 * sizeof(unsigned)));
+                    if (s.op_->subtotals && !s.subtotal_unavailable_ && !s.subtotal_flags_)
+                        s.subtotal_unavailable_ = !optional_cuda_allocation(
+                            cudaMalloc(&s.subtotal_flags_,2*sizeof(unsigned)), "CUDA subtotal flags");
+                    if (s.subtotal_flags_) {
                         cuda_pcg_kernels::multiply_subtotals(s.stream_, static_cast<int>(s.n_),
                             s.vectors_, s.op_->matrix, *s.op_->subtotals, s.subtotal_flags_);
                         return;
@@ -447,6 +448,7 @@ private:
         release_workspace(vectors_, h_state_);
         if (subtotal_flags_) (void)cudaFree(subtotal_flags_);
         subtotal_flags_ = nullptr;
+        subtotal_unavailable_ = false;
         if (stream_) (void)cudaStreamDestroy(stream_);
         stream_ = nullptr;
         op_.reset();
@@ -487,6 +489,7 @@ private:
     std::shared_ptr<const operator_storage> op_;
     // Per-copy: the solve stream, vectors and host-visible exit state.
     unsigned* subtotal_flags_ = nullptr;
+    bool subtotal_unavailable_ = false;
     cudaStream_t stream_ = nullptr;
     cuda_pcg_kernels::workspace vectors_{};
     cuda_pcg_kernels::solve_state* h_state_ = nullptr;

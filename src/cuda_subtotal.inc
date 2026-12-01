@@ -1,27 +1,51 @@
 // Included in the CUDA PCG implementation namespace.
+namespace {
+struct optional_plan_oom {};
+void subtotal_allocation(cudaError_t status, const char* operation) {
+    if (!optional_cuda_allocation(status, operation))
+        throw optional_plan_oom{};
+}
+template <class T>
+using subtotal_buffer = detail::cuda_buffer<T, subtotal_allocation, operator_allocation>;
+} // namespace
 struct subtotal_operator {
-    operator_buffer<int> rows, tile, classes, members, direct, singles, literal, columns;
-    operator_buffer<unsigned char> masks;
-    operator_buffer<double> values;
+    subtotal_buffer<int> rows, tile, classes, members, direct, singles, literal, columns;
+    subtotal_buffer<unsigned char> masks;
+    subtotal_buffer<double> values;
 };
 
-std::shared_ptr<const subtotal_operator> build_subtotals(int n, const operator_csr& a) {
+std::shared_ptr<const subtotal_operator> build_subtotals(int n, const operator_csr& a) try {
     // Bound the optional host staging independently of available GPU memory.
     if (n <= 0 || n > (1 << 20) || a.fp32 || a.nnz <= 0 || a.nnz > (1 << 28))
         return {};
-    auto fetch = []<class T>(const T* device, std::size_t count) {
-        std::vector<T> host(count);
+    // A sparse sample is a conservative admission heuristic: rejecting an
+    // otherwise profitable operator only selects its ordinary CUDA multiply.
+    constexpr int sample_width = 256, sample_count = 4;
+    if (a.nnz >= sample_width * sample_count) {
+        std::array<double, sample_width> sample;
+        unsigned units = 0;
+        for (int k = 0; k < sample_count; ++k) {
+            const auto first = std::int64_t(k) * (a.nnz - sample_width) / (sample_count - 1);
+            operator_check(cudaMemcpy(sample.data(), a.values_f64 + first, sizeof(sample),
+                                      cudaMemcpyDeviceToHost));
+            units += std::count(sample.begin(), sample.end(), -1.);
+        }
+        if (units * 2 <= sample_width * sample_count)
+            return {};
+    }
+    subtotal::host_budget memory(std::size_t(1536) << 20);
+    auto fetch = [&]<class T>(const T* device, std::size_t count) {
+        std::pmr::vector<T> host(count, &memory);
         operator_check(cudaMemcpy(host.data(), device, count * sizeof(T), cudaMemcpyDeviceToHost));
         return host;
     };
     auto make = [&] {
         auto ptr = fetch(a.row_ptr, n + 1), map = fetch(a.row_map, n);
-        subtotal::compact_entries input;
-        // Grow with accepted chunks instead of reserving all nnz for a plan
-        // that can be ruled out before scanning the full matrix.
+        subtotal::compact_entries input(&memory);
+        input.codes.reserve(a.nnz);
         const int chunk = std::min(a.nnz, 1 << 20);
-        std::vector<int> columns(chunk);
-        std::vector<double> values(chunk);
+        std::pmr::vector<int> columns(chunk, &memory);
+        std::pmr::vector<double> values(chunk, &memory);
         for (int first = 0; first < a.nnz; first += chunk) {
             int count = std::min(chunk, a.nnz - first);
             operator_check(cudaMemcpy(columns.data(), a.col_idx + first, count * sizeof(int),
@@ -36,7 +60,7 @@ std::shared_ptr<const subtotal_operator> build_subtotals(int n, const operator_c
             if (input.literals.size() > static_cast<unsigned>(a.nnz) / 2)
                 return subtotal::host_plan{};
         }
-        return subtotal::build(n, ptr.data(), map.data(), [&](int e) { return input(e); });
+        return subtotal::build(n, ptr.data(), map.data(), [&](int e) { return input(e); }, &memory);
     };
     auto h = make();
     if (h.rows.empty())
@@ -52,7 +76,7 @@ std::shared_ptr<const subtotal_operator> build_subtotals(int n, const operator_c
     if (bytes + std::size_t(n) * 32 * sizeof(double) + total / 8 > available)
         return {};
     auto d = std::make_shared<subtotal_operator>();
-    auto upload = []<class T>(operator_buffer<T>& dst, const std::vector<T>& src) {
+    auto upload = []<class T>(subtotal_buffer<T>& dst, const std::pmr::vector<T>& src) {
         if (src.empty())
             return;
         dst.allocate(src.size(), "CUDA subtotal plan");
@@ -73,6 +97,13 @@ std::shared_ptr<const subtotal_operator> build_subtotals(int n, const operator_c
     // stream.
     operator_check(cudaStreamSynchronize(nullptr));
     return d;
+} catch (const optional_plan_oom&) {
+    return {};
+} catch (const detail::device_memory_error&) {
+    // Copies, synchronization and other CUDA operations are mandatory checks.
+    throw;
+} catch (const std::bad_alloc&) {
+    return {};
 }
 
 namespace {
@@ -103,7 +134,11 @@ __global__ void subtotal_guard(int n, workspace v, unsigned* flags) {
         atomicOr(flags + 1, unsafe);
 }
 __global__ void membership(int n, subtotal_view plan, const int* row_map, const double* p, double* ap,
-                           unsigned mask, unsigned first_column) {
+                           const unsigned* flags) {
+    const unsigned first_column = 8 * blockIdx.y;
+    const unsigned mask = (flags[0] >> first_column) & 255u;
+    if (!mask || ((flags[1] >> first_column) & 255u))
+        return;
     __shared__ double totals[255][8];
     const int tile = blockIdx.x, warp = threadIdx.x / 32, q = threadIdx.x % 8,
               lane = (threadIdx.x % 32) / 8;
@@ -141,12 +176,40 @@ __global__ void membership(int n, subtotal_view plan, const int* row_map, const 
         ap[std::size_t(row_map[plan.rows[row]]) * 32 + first_column + q] = value;
 }
 
-__global__ void subtotal_dot(int n, const int* map, workspace v, unsigned mask, int first) {
+// Each CTA makes the same choice for all its threads. The ordinary branch
+// executes the original public multiply body with its original 256-thread grid.
+__global__ void subtotal_finish(int n, operator_csr a, workspace v, const unsigned* flags) {
+    if (!flags[0])
+        return;
+    const unsigned first = blockIdx.y * 8, mask = (flags[0] >> first) & 255u;
+    if ((flags[1] >> first) & 255u) {
+        auto ordinary = [&]<unsigned First>() {
+            step_body<operation::multiply, 32, 32, double, 8, First>(n, v, a.row_ptr, a.col_idx,
+                                                                     a.values_f64, a.row_map);
+        };
+        switch (blockIdx.y) {
+        case 0:
+            ordinary.template operator()<0>();
+            break;
+        case 1:
+            ordinary.template operator()<8>();
+            break;
+        case 2:
+            ordinary.template operator()<16>();
+            break;
+        default:
+            ordinary.template operator()<24>();
+            break;
+        }
+        return;
+    }
+    if (threadIdx.x >= 64)
+        return;
     const unsigned q = threadIdx.x / 8, lane = threadIdx.x % 8;
     double sum = 0;
     if (mask & (1u << q)) {
         for (int row = blockIdx.x * 8 + lane; row < n; row += gridDim.x * 8) {
-            const auto i = std::size_t(map[row]) * 32 + first + q;
+            const auto i = std::size_t(a.row_map[row]) * 32 + first + q;
             sum = fma(v.p[i], v.ap[i], sum);
         }
     }
@@ -163,31 +226,11 @@ void multiply_subtotals(cudaStream_t stream, int n, workspace v, const operator_
     operator_check(cudaMemsetAsync(flags + 1, 0, sizeof(unsigned), stream));
     subtotal_guard<<<blocks, 256, 0, stream>>>(n, v, flags);
     operator_check(cudaGetLastError());
-    unsigned state[2];
-    operator_check(cudaMemcpyAsync(state, flags, sizeof(state), cudaMemcpyDeviceToHost, stream));
-    operator_check(cudaStreamSynchronize(stream));
-    if (!state[0])
-        return;
     const subtotal_view plan{d.tile.get(),    d.classes.get(), d.members.get(), d.masks.get(),
                              d.rows.get(),    d.direct.get(),  d.singles.get(), d.literal.get(),
                              d.columns.get(), d.values.get()};
-    auto group = [&]<unsigned First>() {
-        const unsigned mask = (state[0] >> First) & 255u;
-        if ((state[1] >> First) & 255u) {
-            step_kernel<operation::multiply, 32, 32, double, 8, First>
-                <<<blocks, 256, 0, stream>>>(n, v, a.row_ptr, a.col_idx, a.values_f64, a.row_map);
-        } else if (mask) {
-            membership<<<(n + 7) / 8, 256, 0, stream>>>(n, plan, a.row_map, v.p, v.ap, mask, First);
-            operator_check(cudaGetLastError());
-            subtotal_dot<<<blocks, 64, 0, stream>>>(n, a.row_map, v, mask, First);
-        } else {
-            operator_check(cudaMemset2DAsync(v.partial + First, 32 * sizeof(double), 0,
-                                             8 * sizeof(double), blocks, stream));
-        }
-        operator_check(cudaGetLastError());
-    };
-    group.template operator()<0>();
-    group.template operator()<8>();
-    group.template operator()<16>();
-    group.template operator()<24>();
+    membership<<<dim3((n + 7) / 8, 4), 256, 0, stream>>>(n, plan, a.row_map, v.p, v.ap, flags);
+    operator_check(cudaGetLastError());
+    subtotal_finish<<<dim3(blocks, 4), 256, 0, stream>>>(n, a, v, flags);
+    operator_check(cudaGetLastError());
 }

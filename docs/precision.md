@@ -44,8 +44,9 @@ A right-hand side solved alone and the same one solved in a panel both reach
 the tolerance, but the solutions can differ in the last digits and the
 iteration counts by one.
 
-For eligible 32-column panels, CUDA reuses sums of repeated off-diagonal entries
-across matrix rows. It prepares an additional plan on first use and shares it
+For eligible 32-column panels, CUDA reuses sums of repeated exact −1 off-diagonal
+entries across matrix rows. Other coefficients are multiplied individually.
+It prepares an additional plan on first use and shares it
 across solver copies. Building the plan costs host work and device memory.
 Its selection depends on the operator and available device memory, so reloading
 a solver can change the addition order even at the same panel width. The final
@@ -128,8 +129,11 @@ therefore as precise and as fast as the original and takes the same number of
 iterations, but agrees with it to FP32 rounding rather than bit for bit: about
 3e-7 relative for preconditioner applications and 5e-10 for solutions on the
 large matrices measured. CPU reloads are bit-identical at the same thread count.
-CUDA reloads also require the same panel width and matrix multiply path for
-bit-identical solves.
+CUDA reloads can change solution bits and iteration counts even at the same
+panel width. Reloading a device-built factor can change the RHS scaling
+reference from the operator's diagonal to the stored factor's diagonal.
+Available device memory can also change the selected matrix multiply path.
+The original-system residual check still determines convergence.
 
 Metal factorizes [supported inputs](usage.md#native-gpu-input-and-options) on the device and prepares FP32 or scaled FP16 solve storage with compensated dropping. [The solver](usage.md#reuse-batches-and-initial-guesses) accepts vector or matrix right-hand sides, reusing its factor and workspace.
 

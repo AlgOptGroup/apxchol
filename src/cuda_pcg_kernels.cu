@@ -59,12 +59,10 @@ __device__ __forceinline__ double block_reduce_sum(double v, double* sh, Math ma
     return warp == 0 ? sum_lanes<32>(math, lane < kWarps ? sh[lane] : 0.0) : 0.0;
 }
 
-template<operation Op, int Lanes = 1, unsigned Columns = 1, class Value = double, unsigned Group = Columns,
-         unsigned First = 0>
-__global__ void __launch_bounds__(kBlockThreads)
-step_kernel(std::int64_t n, workspace v, const int* ptr = nullptr,
-            const int* col = nullptr, const Value* val = nullptr,
-            const int* row_map = nullptr) {
+template<operation Op, int Lanes, unsigned Columns, class Value, unsigned Group, unsigned First>
+__device__ __forceinline__ void step_body(std::int64_t n, workspace v, const int* ptr,
+            const int* col, const Value* val,
+            const int* row_map) {
     // Iterations after every column stopped run only to fill the batch;
     // finalize ignores their partials.
     if (!any_active<Columns>(v.state)) return;
@@ -81,6 +79,15 @@ step_kernel(std::int64_t n, workspace v, const int* ptr = nullptr,
             if (threadIdx.x == 0) v.partial[blockIdx.x * Columns + q] = total;
         }
     }
+}
+
+template<operation Op, int Lanes = 1, unsigned Columns = 1, class Value = double, unsigned Group = Columns,
+         unsigned First = 0>
+__global__ void __launch_bounds__(kBlockThreads)
+step_kernel(std::int64_t n, workspace v, const int* ptr = nullptr,
+            const int* col = nullptr, const Value* val = nullptr,
+            const int* row_map = nullptr) {
+    step_body<Op, Lanes, Columns, Value, Group, First>(n, v, ptr, col, val, row_map);
 }
 
 // Vector updates with one thread per panel element. The panel is interleaved

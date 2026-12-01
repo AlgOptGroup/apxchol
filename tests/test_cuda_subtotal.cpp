@@ -4,6 +4,7 @@
 #include <map>
 #ifdef APXCHOL_USE_CUDA
 #include "../src/cuda_buffer.cuh"
+#include "apxchol/solver/detail/cuda_error.h"
 #include "apxchol/solver/pcg_cuda_kernels.h"
 #endif
 
@@ -35,9 +36,10 @@ TEST(CudaSubtotalHost, ReconstructsPermutedRowsAndTail) {
         for (int e = a.ptr[r]; e < a.ptr[r + 1]; ++e)
             want.emplace(a.col[e], a.value[e]);
         for (int k = p.tile[i / 8]; k < p.tile[i / 8 + 1]; ++k)
-            if (p.masks[k] & (1u << (i % 8)))
+            if (p.masks[k] & (1u << (i % 8))) {
                 for (int e = p.classes[k]; e < p.classes[k + 1]; ++e)
                     ASSERT_TRUE(got.emplace(p.members[e], -1.).second);
+            }
         for (int e = p.direct[i]; e < p.direct[i + 1]; ++e)
             ASSERT_TRUE(got.emplace(p.singles[e], -1.).second);
         for (int e = p.literal[i]; e < p.literal[i + 1]; ++e)
@@ -58,6 +60,24 @@ TEST(CudaSubtotalHost, RejectsUnprofitableAndUnsafeCoefficients) {
     std::fill(a.value.begin(), a.value.end(), -.5);
     EXPECT_TRUE(build().rows.empty());
 }
+TEST(CudaSubtotalHost, BudgetChargesVectorReallocationAndUnwinds) {
+    using namespace apxchol::detail::subtotal;
+    host_budget small(100);
+    {
+        std::pmr::vector<int> v(&small);
+        v.reserve(10);
+        EXPECT_THROW(v.reserve(20), std::bad_alloc);
+        EXPECT_EQ(small.used(), 40u);
+    }
+    EXPECT_EQ(small.used(), 0u);
+    square a;
+    host_budget rejected(3500);
+    EXPECT_THROW(build(
+                     a.n, a.ptr.data(), a.map.data(),
+                     [&](int i) { return std::pair{a.col[i], a.value[i]}; }, &rejected),
+                 std::bad_alloc);
+    EXPECT_EQ(rejected.used(), 0u);
+}
 #ifdef APXCHOL_USE_CUDA
 namespace k = apxchol::detail::cuda_pcg_kernels;
 void checked(cudaError_t rc, const char* = nullptr) {
@@ -72,6 +92,20 @@ template <class T> std::vector<T> readback(device_buffer<T>& src, size_t n) {
     std::vector<T> v(n);
     checked(cudaMemcpy(v.data(), src.get(), n * sizeof(T), cudaMemcpyDeviceToHost));
     return v;
+}
+TEST(CudaSubtotalDevice, OnlyOptionalAllocationExhaustionIsRecoverable) {
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices)
+        GTEST_SKIP();
+    std::size_t free = 0, total = 0;
+    checked(cudaMemGetInfo(&free, &total));
+    void* unused = nullptr;
+    auto rc = cudaMalloc(&unused, total + 1);
+    ASSERT_EQ(rc, cudaErrorMemoryAllocation);
+    EXPECT_FALSE(apxchol::detail::optional_cuda_allocation(rc, "optional allocation"));
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+    EXPECT_THROW(apxchol::detail::optional_cuda_allocation(cudaErrorInvalidValue, "invalid allocation"),
+                 std::runtime_error);
 }
 TEST(CudaSubtotalDevice, OrdinaryFallbackAndAllGroupMasks) {
     int devices = 0;
@@ -124,7 +158,19 @@ TEST(CudaSubtotalDevice, OrdinaryFallbackAndAllGroupMasks) {
             auto expected = readback(ap, count), dots = readback(partial, partials);
             upload(ap, poison);
             upload(partial, oldpartial);
-            k::multiply_subtotals(nullptr, h.n, w, a, *plan, flags.get());
+            cudaStream_t stream;
+            checked(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+            checked(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
+            k::multiply_subtotals(stream, h.n, w, a, *plan, flags.get());
+            cudaGraph_t graph;
+            checked(cudaStreamEndCapture(stream, &graph));
+            cudaGraphExec_t exec;
+            checked(cudaGraphInstantiate(&exec, graph, 0));
+            checked(cudaGraphLaunch(exec, stream));
+            checked(cudaStreamSynchronize(stream));
+            checked(cudaGraphExecDestroy(exec));
+            checked(cudaGraphDestroy(graph));
+            checked(cudaStreamDestroy(stream));
             auto observed_mask = readback(flags, 2);
             EXPECT_EQ(observed_mask[0], mask);
             EXPECT_EQ(observed_mask[1], unsafe && mask ? (1u << std::countr_zero(mask)) : 0u);

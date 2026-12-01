@@ -7,25 +7,54 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <memory_resource>
 #include <numeric>
 #include <utility>
 #include <vector>
 
 namespace apxchol::detail::subtotal {
 
+// Account simultaneous capacities, including both buffers during vector growth.
+// This limit applies only to temporary CPU storage of the optional optimization.
+class host_budget final : public std::pmr::memory_resource {
+    std::size_t limit_, used_ = 0;
+    void* do_allocate(std::size_t bytes, std::size_t alignment) override {
+        if (bytes > limit_ - used_)
+            throw std::bad_alloc{};
+        void* p = std::pmr::new_delete_resource()->allocate(bytes, alignment);
+        used_ += bytes;
+        return p;
+    }
+    void do_deallocate(void* p, std::size_t bytes, std::size_t alignment) override {
+        std::pmr::new_delete_resource()->deallocate(p, bytes, alignment);
+        used_ -= bytes;
+    }
+    bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override {
+        return this == &other;
+    }
+
+  public:
+    explicit host_budget(std::size_t limit) : limit_(limit) {}
+    std::size_t used() const { return used_; }
+};
 struct host_plan {
-    std::vector<int> rows, tile{0}, classes{0}, members, direct{0}, singles, literal{0}, columns;
-    std::vector<unsigned char> masks;
-    std::vector<double> values;
+    std::pmr::vector<int> rows, tile, classes, members, direct, singles, literal, columns;
+    std::pmr::vector<unsigned char> masks;
+    std::pmr::vector<double> values;
+    host_plan(std::pmr::memory_resource* r = std::pmr::get_default_resource())
+        : rows(r), tile(r), classes(r), members(r), direct(r), singles(r), literal(r), columns(r),
+          masks(r), values(r) {}
 };
 
 // Input is the selected original-row CSR, with columns already in factor order.
 // The operator constructor has checked that the rows and permutation are
 // canonical.
-template <class Entry> inline host_plan build(int n, const int* ptr, const int* row_map, Entry entry) {
+template <class Entry>
+inline host_plan build(int n, const int* ptr, const int* row_map, Entry entry,
+                       std::pmr::memory_resource* memory = std::pmr::get_default_resource()) {
     if (n <= 0 || n > (1 << 20))
         return {};
-    std::vector<std::array<unsigned, 4>> keys(n), signatures(n);
+    std::pmr::vector<std::array<unsigned, 4>> keys(n, memory), signatures(n, memory);
     for (int row = 0; row < n; ++row)
         for (unsigned k = 0; k < 4; ++k)
             keys[row_map[row]][k] =
@@ -47,7 +76,9 @@ template <class Entry> inline host_plan build(int n, const int* ptr, const int* 
     // Even complete reuse of the unit terms must be capable of halving work.
     if (units <= std::size_t(ptr[n]) / 2)
         return {};
-    host_plan p;
+    host_plan p(memory);
+    for (auto* offsets : {&p.tile, &p.classes, &p.direct, &p.literal})
+        offsets->push_back(0);
     p.rows.resize(n);
     std::iota(p.rows.begin(), p.rows.end(), 0);
     std::sort(p.rows.begin(), p.rows.end(), [&](int a, int b) {
@@ -55,9 +86,11 @@ template <class Entry> inline host_plan build(int n, const int* ptr, const int* 
             return signatures[a] < signatures[b];
         return a < b;
     });
-    std::vector<unsigned char> membership(n);
-    std::vector<int> touched;
-    std::array<std::vector<int>, 256> bins;
+    std::pmr::vector<unsigned char> membership(n, memory);
+    std::pmr::vector<int> touched(memory);
+    std::pmr::vector<std::pmr::vector<int>> bins(memory), plain(memory);
+    bins.resize(256);
+    plain.resize(8);
     std::uint64_t consumers = 0;
     for (int base = 0; base < n; base += 8) {
         const int count = std::min(8, n - base);
@@ -83,7 +116,8 @@ template <class Entry> inline host_plan build(int n, const int* ptr, const int* 
             bins[membership[c]].push_back(c);
             membership[c] = 0;
         }
-        std::array<std::vector<int>, 8> plain;
+        for (auto& lane : plain)
+            lane.clear();
         for (unsigned mask = 1; mask < 256; ++mask) {
             const auto& bin = bins[mask];
             const unsigned m = std::popcount(mask);
@@ -103,18 +137,20 @@ template <class Entry> inline host_plan build(int n, const int* ptr, const int* 
             p.singles.insert(p.singles.end(), plain[lane].begin(), plain[lane].end());
             p.direct.push_back(static_cast<int>(p.singles.size()));
         }
+        // Work already emitted cannot be recovered by any remaining tile.
+        if ((consumers + p.members.size() + p.masks.size() + p.singles.size() + p.values.size()) * 2 >=
+            static_cast<unsigned>(ptr[n]))
+            return {};
     }
-    const auto visits =
-        consumers + p.members.size() + p.masks.size() + p.singles.size() + p.values.size();
-    if (visits * 2 >= static_cast<unsigned>(ptr[n]))
-        return {};
     return p;
 }
 // Stream the existing device CSR in chunks. Store one column word for a unit
 // coefficient and an index into the exact literal arrays for every other value.
 struct compact_entries {
-    std::vector<int> codes, literal_columns;
-    std::vector<double> literals;
+    std::pmr::vector<int> codes, literal_columns;
+    std::pmr::vector<double> literals;
+    explicit compact_entries(std::pmr::memory_resource* r = std::pmr::get_default_resource())
+        : codes(r), literal_columns(r), literals(r) {}
     void append(int column, double value) {
         if (value == -1.) {
             codes.push_back(column);
