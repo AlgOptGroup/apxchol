@@ -6,7 +6,7 @@ FP16 on CUDA. Python accepts `"auto"`, `"float16"`, `"float32"` and NumPy dtypes
 
 | Stage | Precision |
 |---|---|
-| Graph construction | FP32 edge weights with FP64 aggregation on CPU |
+| Mutable residual graph | FP32 edge weights. CPU and CUDA aggregate in FP64, Metal in double-float. |
 | Assembled factor | FP32 before dropping and storage rounding |
 | CPU triangular solve | FP32 or scaled FP16 off-diagonals, with FP64 row sums. Batch sweeps store their results in FP32. |
 | CUDA triangular solve | Scaled FP16 or FP32 off-diagonals, with FP32 arithmetic |
@@ -16,7 +16,7 @@ FP16 on CUDA. Python accepts `"auto"`, `"float16"`, `"float32"` and NumPy dtypes
 | Metal iteration | FP32 and double-float arithmetic, with an FP64 residual check on the host |
 
 CUDA applies the last dense block through an inverse computed in FP64 and
-stored in FP32. This can reduce accuracy for an ill-conditioned block. The
+stored in FP32. For an ill-conditioned block, applying the stored inverse can be less accurate than triangular substitution. The
 inverse and its transpose occupy up to 34 MB for 2,048 columns.
 
 Archives retain the installed factor after dropping and rounding. Python
@@ -98,7 +98,9 @@ sweeps of some rows out of the FP32 range on every backend.
 
 `drop_tolerance` ranges from 0 to 1. Zero disables threshold dropping.
 Each column uses its largest absolute off-diagonal value as its scale, or
-one if all off-diagonals are zero. Dropping uses this scale. When entries
+one if all off-diagonals are zero. FP16 storage also uses one if the reciprocal
+scale or the diagonal divided by the scale is nonfinite in FP32. Dropping
+and rounding use the resulting scale. When entries
 remain, compensation redistributes the dropped mass before rounding.
 
 Each retained off-diagonal is divided by its column scale and converted to
@@ -106,8 +108,8 @@ FP16. Conversion normally rounds to nearest with ties to even. FP16
 subnormals become signed zero. The FP32 diagonal absorbs the rounding
 residual. Invalid final diagonals or scales are rejected.
 
-If `S` contains the column scales on its diagonal, the scaled factor is
-`L S^-1`. The forward sweep returns `S y` and the backward sweep divides
+Let `S` be the diagonal matrix of column scales. CPU and CUDA use the
+scaled factor `L S^-1`. Their forward sweep returns `S y` and the backward sweep divides
 each input by its squared column scale. CPU
 arithmetic widens to FP64, GPU triangular-solve arithmetic to FP32. A stored
 FP16 factor is not an FP16 outer solve. CPU and GPU-host preparation share the
