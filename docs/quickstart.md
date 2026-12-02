@@ -16,7 +16,7 @@ development version [from source](../python/README.md#build-from-source).
 
 Every result reports `converged`, checked against the original `A` and `b`.
 For a graph adjacency matrix, convert it first with `apxchol.as_operator(Adj)`
-(development version only); see
+(available from 1.0). See
 [converting input](usage.md#converting-input-to-an-operator).
 
 ## Command line

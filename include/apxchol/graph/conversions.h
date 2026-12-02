@@ -109,6 +109,7 @@ inline graph make_graph_from_operator(csc_ref<double> L,
                     ptr, n, omp_get_thread_num(), omp_get_num_threads());
                 for (node_index col = col_lo; col < col_hi; ++col) {
                     node_index offset = 0;
+                    double degree = 0.0;
                     for (edge_index p = ptr[col]; p < ptr[col + 1]; ++p) {
                         const node_index row = idx[p];
                         if (row == col) continue;
@@ -132,9 +133,11 @@ inline graph make_graph_from_operator(csc_ref<double> L,
                         } else {
                             ++lower;
                         }
+                        degree += weight;
                         g.adj_write_reserved_directed_at(col, offset++, row, weight);
                     }
                     g.adj_commit_reserved_directed(col, offset);
+                    g.excess(col) = degree;
                 }
                 }
                 if (paired && upper == lower) {
@@ -231,36 +234,27 @@ inline graph make_graph_from_operator(csc_ref<double> L,
         }
     }
 
-    // Phase 2: excess = diag − weighted degree.  Zero for pure Laplacians.
-    //
-    // The weighted degree MUST come from the exact fp64 input values, not
-    // from a re-walk of the stored edges: the
-    // vec_pool slabs hold fp32-quantized weights, so exact diag[v] minus a
-    // quantized wdeg leaves ≈1e-8·diag of phantom excess — far above the
-    // 1e-12 gate — and a pure Laplacian gets misclassified as SDDM.
-    //
-    // L is symmetric (Laplacian/SDDM contract), so column v contains every
-    // neighbor of v: summing −L(u,v) over the full column yields each
-    // vertex's exact weighted degree with a fixed accumulation order
-    // (the stored column order) — deterministic across thread counts
-    // and identical for all storage backends. Per-column work is
-    // independent → safe in parallel.
-    //
-    // The relative 1e-12 tolerance absorbs fp accumulation-order ulps
-    // (column-sum order vs. the ingestion order that built diag[]).
-    //
-    // Each column's sum stays serial, so the work-balanced split cannot
-    // change the result.
+    // Accumulate the canonical lower coefficients before the graph narrows
+    // them. The paired-column path already stored each FP64 degree in excess().
+    // On the general path visit columns in order so both endpoint sums are
+    // deterministic even when the input lacks sorted, paired entries.
+    if (!built_from_columns) {
+        for (node_index col = 0; col < n; ++col) {
+            for (edge_index p = L.ptr[col]; p < L.ptr[col + 1]; ++p) {
+                const node_index row = L.idx[p];
+                if (row > col) {
+                    g.excess(col) -= L.val[p];
+                    g.excess(row) -= L.val[p];
+                }
+            }
+        }
+    }
     bool invalid_excess = false;
     #pragma omp parallel if(n > 16384) reduction(||:invalid_excess)
     {
         const auto [col_lo, col_hi] = detail::work_balanced_range(L.ptr, outer);
         for (node_index k = col_lo; k < col_hi; ++k) {
-            double wdeg = 0.0;
-            for (edge_index p = L.ptr[k]; p < L.ptr[k + 1]; ++p)
-                if (L.idx[p] != k)
-                    wdeg -= L.val[p];
-            double excess = diag[k] - wdeg;
+            double excess = diag[k] - g.excess(k);
             excess = excess > diag[k] * 1e-12 ? excess : 0.0;
             invalid_excess |= !std::isfinite(excess);
             g.excess(k) = excess;

@@ -61,10 +61,10 @@ def hosted(reports, output):
             if ax.get_legend_handles_labels()[0]:
                 ax.legend(fontsize=8)
         hw = report["hardware"]
-        axes[row, 0].text(0, 1.16, f"{hw['os']} · {hw['cpu']} · {report['source'][:10]}",
+        axes[row, 0].text(0, 1.16, f"{hw['os']}, {hw['cpu']} ({report['source'][:10]})",
                           transform=axes[row, 0].transAxes, fontsize=10)
     title = "Current hosted-runner measurements" if all(r.get("kind") == "hosted" for r in reports) else "Local validation preview (not hosted results)"
-    fig.suptitle(title + "\nDots: all six observations; hatching: repeated runs differ by more than 10%", fontsize=13)
+    fig.suptitle(title + "\nSix observations per case. Hatching marks repeat differences above 10%.", fontsize=13)
     save(fig, output / "hosted.svg")
 
 
@@ -84,8 +84,7 @@ def historical(data, output):
             ax.set_ylim(0, max(1, maximum) * 1.2)
             ax.set_ylabel("speedup over sequential solves")
             ax.grid(axis="y", alpha=.15)
-    fig.suptitle("YouTube graph · 1.13 million rows · Apple M1 Max\nBatched solves reuse work; three independent seeds", fontsize=12)
-    fig.supxlabel(f"{data['date']} · revision {data['source_commit'][:7]} · FP32 factors · tolerance 1e−8", fontsize=9)
+    fig.suptitle("Batched solves on the YouTube graph (Apple M1 Max)", fontsize=12)
     save(fig, output / "youtube.svg")
 
 
@@ -104,11 +103,8 @@ DEVICES = {"cpu": "CPU", "gpu": "CUDA", "metal": "Metal"}
 # Marks are used only after good(cell) rejects a result.
 MARKS = {"complete": "nc", "failed": "fail", "not_converged": "nc", "timeout": "t/o", "exceeded_cap": "cap", "oom": "oom",
          "n/a": "n/a", "missing": "—"}
-UNFINISHED = np.inf  # a run that did not finish counts as an apxchol win
 INK, MUTED, GRID = "#1f1f1f", "#5f5e5a", "#e4e3df"
 DEVICE_COLORS = {"cpu": "#2a78d6", "gpu": "#eb6834", "metal": "#1baf7a"}
-TICKS = [0.5, 1, 2, 5, 10, 20, 50, 100]
-CLIP = 100  # draw larger speedups and unfinished runs at the right edge
 
 
 NUMBERS = {"n": int, "nnz": int, "threads": int, "iters": int, "setup_s": float, "adapt_s": float,
@@ -213,19 +209,19 @@ class Campaign:
             return "—"
         return "ref " + MARKS.get(cell["status"], cell["status"])
 
-    def family_cell(self, device, family, matrix):
-        """Speedup of apxchol over the fastest variant of a family, the winning cell and a status mark.
-
-        Returns (speedup, cell, mark). UNFINISHED marks measured failures or missed tolerance
-        when no variant meets tolerance.
-        None means the reference is missing, all variants are unsupported, or no variant finished
-        and at least one family measurement is missing."""
+    def family_cell(self, device, family, matrix, *, matched=True):
+        """Fastest eligible variant, or the recorded reason a ratio is unavailable."""
         ref = self.apx(device, matrix)
         cells = [self.cells[device, s, matrix] for s in self.competitors(device)
                  if s.split(" (")[0] == family and (device, s, matrix) in self.cells]
-        done = [c for c in cells if good(c)]
         if ref is None:
             return None, None, self.apx_mark(device, matrix)
+        if matched and family == "ParAC" and cells:
+            # Only variants labeled shared used the common RHS and stopping rule.
+            cells = [c for c in cells if "shared RHS" in c["variant"]]
+            if not cells:
+                return None, None, "protocol"
+        done = [c for c in cells if good(c)]
         if done:
             best = min(done, key=lambda c: c["setup_s"] + c["solve_s"])
             return (best["setup_s"] + best["solve_s"]) / ref, best, None
@@ -236,16 +232,19 @@ class Campaign:
             return None, None, MARKS["missing"]
         for status in ("exceeded_cap", "timeout", "oom", "not_converged", "failed", "complete"):
             if status in statuses:
-                return UNFINISHED, None, MARKS[status]
-        return UNFINISHED, None, MARKS.get(statuses[0], statuses[0])
+                return None, None, MARKS[status]
+        return None, None, MARKS.get(statuses[0], statuses[0])
 
 
 def log_axis(ax, label):
     ax.set_xscale("log")
-    ax.set_xlim(0.25, CLIP * 1.25)
-    ax.set_xticks(TICKS, [f"{t:g}" for t in TICKS])
-    ax.minorticks_off()
     ax.axvline(1, color=MUTED, linewidth=1)
+    left, right = ax.get_xlim()
+    ticks = [m * 10.0**e for e in range(int(np.floor(np.log10(left))),
+                                         int(np.ceil(np.log10(right))) + 1)
+             for m in (1, 2, 5) if left <= m * 10.0**e <= right]
+    ax.set_xticks(ticks, [f"{t:g}" for t in ticks])
+    ax.minorticks_off()
     ax.grid(axis="x", color=GRID, linewidth=.8)
     ax.set_axisbelow(True)
     ax.tick_params(colors=MUTED)
@@ -270,21 +269,17 @@ def family_chart(run, platform, output):
                 ax.annotate(f"{DEVICES[device]}: no comparable results", (1.01, y),
                             xycoords=("axes fraction", "data"), va="center", fontsize=8.5, color=INK)
                 continue
-            finished = [v for v in values if v < UNFINISHED]
             median = np.median(values)
-            lo, hi = np.percentile(np.minimum(values, 1e9), [25, 75])
-            ax.plot([min(lo, CLIP), min(hi, CLIP)], [y, y], color=color, linewidth=5, alpha=.3, solid_capstyle="round")
-            ax.plot(np.minimum(finished, CLIP), np.full(len(finished), y), "o", color=color, alpha=.5, markersize=3,
+            lo, hi = np.percentile(values, [25, 75])
+            ax.plot([lo, hi], [y, y], color=color, linewidth=5, alpha=.3, solid_capstyle="round")
+            ax.plot(values, np.full(len(values), y), "o", color=color, alpha=.5, markersize=3,
                     markeredgewidth=0)
-            ax.plot(min(median, CLIP), y, "o", color=color, markersize=8, markeredgecolor="white", markeredgewidth=1.2)
-            text = (f"{median:.1f}×" if median < 10 else f"{median:.0f}×") if median < UNFINISHED else "—"
-            unfinished = len(values) - len(finished)
-            note = f", {unfinished} of {len(values)} unfinished" if unfinished else f", {len(values)} matrices"
-            ax.annotate(f"{DEVICES[device]} {text}{note}", (1.01, y), xycoords=("axes fraction", "data"),
+            ax.plot(median, y, "o", color=color, markersize=8, markeredgecolor="white", markeredgewidth=1.2)
+            ax.annotate(f"{DEVICES[device]} {median:.2g}× ({len(values)}/{len(run.matrices)})", (1.01, y), xycoords=("axes fraction", "data"),
                         va="center", fontsize=8.5, color=INK)
     ax.set_yticks(range(len(families)), families)
     ax.set_ylim(len(families) - .5, -.5)
-    log_axis(ax, "speedup of apxchol in setup + solve time  (right of 1: apxchol faster)")
+    log_axis(ax, "Competitor time / apxchol time")
     handles = [plt.Line2D([], [], marker="o", linestyle="", color=DEVICE_COLORS[d], label=DEVICES[d]) for d in devices]
     ax.legend(handles=handles, loc="lower left", bbox_to_anchor=(0, 1), ncol=len(devices), frameon=False, fontsize=9)
     save(fig, output / f"{platform}-families.svg")
@@ -293,24 +288,29 @@ def family_chart(run, platform, output):
 def best_other_chart(run, platform, output):
     """Each matrix: apxchol against whichever other solver was fastest on it."""
     devices = [d for d in run.devices if run.families(d)]
-    fig, axes = plt.subplots(1, len(devices), figsize=(4.9 * len(devices), 3.3), sharey=True, layout="constrained",
+    fig, axes = plt.subplots(1, len(devices), figsize=(4.9 * len(devices), 3.3), sharex=True, sharey=True, layout="constrained",
                              squeeze=False)
     winners = collections.Counter()
     for ax, device in zip(axes[0], devices):
-        compared = 0
+        compared = only_apxchol = 0
         for matrix in run.matrices:
-            options = [(v, f) for f in run.families(device)
-                       for v in [run.family_cell(device, f, matrix)[0]] if v is not None]
+            options = []
+            marks = set()
+            for family in run.families(device):
+                ratio, _, mark = run.family_cell(device, family, matrix)
+                if ratio is None:
+                    marks.add(mark)
+                else:
+                    options.append((ratio, family))
             if not options:
+                # Missing measurements cannot establish a completion win.
+                if "—" not in marks and marks.intersection({"cap", "oom", "nc", "fail", "t/o"}):
+                    only_apxchol += 1
                 continue
             compared += 1
             value, family = min(options)
             jitter = (sum(map(ord, matrix)) % 7 - 3) * .07
             y = list(CLASSES.values()).index(run.cls[matrix]) + jitter
-            if value == UNFINISHED:
-                winners["none"] += 1
-                ax.plot(CLIP, y, "o", markersize=7, markerfacecolor="white", markeredgecolor=MUTED)
-                continue
             winners[family] += 1
             ax.plot(value, y, "o", markersize=7, color=FAMILY_COLORS.get(family, "#9a9993"),
                     markeredgecolor="white", markeredgewidth=1)
@@ -318,15 +318,15 @@ def best_other_chart(run, platform, output):
             ax.text(.5, .5, "No comparable results", transform=ax.transAxes, ha="center", va="center", color=MUTED)
         ax.set_yticks(range(len(CLASSES)), list(CLASSES.values()))
         ax.set_ylim(len(CLASSES) - .5, -.5)
-        ax.set_title(DEVICES[device], loc="left", fontsize=10)
-        log_axis(ax, "speedup of apxchol in setup + solve time  (right of 1: apxchol faster)")
+        title = DEVICES[device]
+        if only_apxchol:
+            title += f" (only apxchol qualified: {only_apxchol})"
+        ax.set_title(title, loc="left", fontsize=10)
+        log_axis(ax, "Competitor time / apxchol time")
     handles = [plt.Line2D([], [], marker="o", linestyle="", color=c, label=f) for f, c in FAMILY_COLORS.items()
                if f in winners]
-    if set(winners) - set(FAMILY_COLORS) - {"none"}:
+    if set(winners) - set(FAMILY_COLORS):
         handles.append(plt.Line2D([], [], marker="o", linestyle="", color="#9a9993", label="another solver"))
-    if winners["none"]:
-        handles.append(plt.Line2D([], [], marker="o", linestyle="", markerfacecolor="white", markeredgecolor=MUTED,
-                                  label="no measured competitor finished"))
     if handles:
         fig.legend(handles=handles, loc="outside upper left", ncol=len(handles), frameon=False, fontsize=8.5,
                    title="Fastest other solver:", title_fontsize=8.5, alignment="left")
@@ -435,7 +435,7 @@ def times_table(run, device):
         mark = MARKS.get(c["status"], "—") if c is not None else "—"
         row = [m] + ([f"{c['setup_s']:.3g}", f"{c['solve_s']:.3g}"] if good(c) else [mark] * 2)
         for f in families:
-            _, best, mark = run.family_cell(device, f, m)
+            _, best, mark = run.family_cell(device, f, m, matched=False)
             star = "\\*" if adapted(best) else ""
             row += [f"{best['setup_s']:.3g}{star}", f"{best['solve_s']:.3g}"] if best else [mark or "—", ""]
             starred = starred or bool(star)
@@ -534,7 +534,7 @@ def absolute(run, platform, device, output):
     (output / f"{platform}-{device}-table.md").write_text("\n".join(lines) + "\n")
 
 
-def campaign(data, platform, output):
+def campaign(data, platform, output, cpu_table=None):
     """Every chart and table for one platform extract."""
     output.mkdir(parents=True, exist_ok=True)
     run = Campaign(data)
@@ -548,7 +548,7 @@ def campaign(data, platform, output):
         family_grid(run, platform, device, output)
         variant_grid(run, platform, device, output)
         (output / f"{platform}-{device}-agreement.md").write_text(agreement_table(run, device))
-        (output / f"{platform}-{device}-times.md").write_text(times_table(run, device))
+        (output / f"{platform}-{device}-times.md").write_text(times_table(cpu_table if cpu_table is not None and device == "cpu" else run, device))
     if "scaling" in data:
         scaling_chart(data, platform, output)
 
@@ -593,6 +593,45 @@ def scaling_profile(path, output):
     (output / f"{name}-table.md").write_text("\n".join(lines) + "\n")
 
 
+def leomed_cpu_table(directory, data):
+    """Combine the headline CPU series with the later full-matrix family runs."""
+    later = []
+    for name in ("leomed-20261117-rchol-10019793", "leomed-20261117-10019826",
+                 "leomed-20261117-10019827", "leomed-20261118-10030941"):
+        later.extend(read_cells(directory / f"{name}.csv", data["tolerance"]))
+    covered = {(c["matrix"], c["solver"], c["device"]) for c in later}
+    original = [c for c in data["cells"] if c["status"] != "missing"
+                or (c["matrix"], c["solver"], c["device"]) not in covered]
+    # The headline extract supplies dimensions for every matrix. Some follow-up
+    # rows with unsuccessful outcomes do not repeat those dimensions.
+    return Campaign({**data, "cells": later + original})
+
+
+def skitter_cpu_table(directory):
+    """Show the EPYC 7742 grid of outcomes, filling only previously missing cells."""
+    observations = {}
+    for stem in ("euler-21174263-cpp-scaling", "euler-21174263-status-coverage",
+                 "euler-20261117-21205904", "euler-20261117-21205906", "euler-20261119-21589131"):
+        for c in read_cells(directory / f"{stem}.csv", 1e-8):
+            key = c["threads"], series_label(c)
+            if key in observations and observations[key]["status"] != "missing":
+                raise ValueError(f"Overlapping Skitter measurements for {key}")
+            observations[key] = c
+    labels = sorted({label for _, label in observations})
+    lines = ["| Threads | " + " | ".join(labels) + " |", "|---:" * (len(labels) + 1) + "|"]
+    for threads in sorted({t for t, _ in observations}):
+        values = []
+        for label in labels:
+            c = observations[threads, label]
+            if good(c):
+                star = "\\*" if adapted(c) else ""
+                values.append(f"{c['setup_s'] + c['solve_s']:.3g}{star}")
+            else:
+                values.append(MARKS[c["status"]])
+        lines.append("| " + " | ".join([str(threads), *values]) + " |")
+    return "\n".join(lines) + "\n"
+
+
 def campaigns(directory, output):
     """Render every docs/performance/<platform>-<date>.json campaign header and its CSV files."""
     for path in sorted(directory.glob("*-2*.json")):
@@ -601,7 +640,11 @@ def campaigns(directory, output):
             if json.loads(path.read_text()).get("kind") in ("scaling", "records"):
                 scaling_profile(path, output)
             else:
-                campaign(load(path), platform, output)
+                data = load(path)
+                table = leomed_cpu_table(directory, data) if path.stem == "leomed-20261114" else None
+                campaign(data, platform, output, cpu_table=table)
+                if path.stem == "euler-20261031":
+                    (output / "euler-skitter-cpu-times.md").write_text(skitter_cpu_table(directory))
 
 
 def render(report_paths, output, revision=None):
@@ -614,18 +657,18 @@ def render(report_paths, output, revision=None):
         shutil.copyfile(path, output / path.name)
     hosted(reports, output)
     lines = ["Each report records its source revision and hardware. "
-             "Hosted runners vary; compare configurations within a run, not absolute times between commits.", "",
+             "Compare configurations within one hosted run. Runner hardware can vary across commits.", "",
              "![Hosted CPU and Metal timings](performance/hosted.svg)", ""]
     for path, report in zip(report_paths, reports):
         hw = report["hardware"]
-        lines += [f"# {hw['os']}", "", f"{hw['cpu']}; {hw['logical_cpus']} logical CPUs. "
+        lines += [f"# {hw['os']}", "", f"{hw['cpu']} ({hw['logical_cpus']} logical CPUs). "
                   + (f"GPU: {', '.join(hw['gpus'])}. " if hw.get('gpus') else "") +
                   f"Source `{report['source'][:12]}`. "
                   f"Numerical checks: {report['passed_owners']}/{report['planned_owners']} runs, "
                   f"{report['rhs_checks']}/{report['planned_rhs_checks']} apxchol RHSs. "
                   f"SciPy CG: {report['reference_passes']}/{report['planned_owners']} residual checks passed.", "",
                   f"[Measurements and environment](performance/{path.name})" +
-                  (f" · [CI run]({report['run_url']})" if "run_url" in report else ""), "",
+                  (f" and [CI run]({report['run_url']})" if "run_url" in report else ""), "",
                   "| Case | Configuration | Repeat controls within 10% | Timing status | SciPy CG |", "|---|---|---:|---|---|"]
         for case in report["cases"]:
             result = case["summary"]

@@ -14,6 +14,7 @@ GUIDES = ["README.md", "CHANGELOG.md", "python/README.md", "octave/README.md", "
           "benchmarks/README.md", "docs/api.md", "docs/precision.md", "docs/extending.md",
           "docs/usage.md", "docs/building.md", "docs/batching.md", "docs/serialization.md",
           "docs/sdk.md", "docs/performance.md", "docs/install.md", "docs/quickstart.md",
+          "docs/performance-euler-followups.md", "docs/performance-leomed-followups.md",
           "docs/cli.md", "docs/cpp.md", "docs/examples.md", "docs/input-formats.md",
           "docs/citing.md", "docs/performance-euler.md", "docs/performance-daint.md",
           "docs/performance-mac.md", "docs/performance-leomed.md"]

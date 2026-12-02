@@ -13,6 +13,21 @@ def owner(**options):
     return apxchol.Solver.from_csc(DATA, INDICES, INDPTR, backend="cpu", **options)
 
 
+def test_grounding_uses_lower_triangle_before_and_after_load(tmp_path):
+    diagonal = 1.0 + 5e-11
+    solver = apxchol.Solver.from_csc(
+        [1.0, -1.0, -diagonal, diagonal], [0, 1, 0, 1], [0, 2, 4],
+        backend="cpu", num_threads=1)
+    assert solver.sddm
+    path = tmp_path / "grounded.apxchol"
+    solver.save(path)
+    canonical = np.array([[1., -1.], [-1., diagonal]])
+    for owner in (solver, apxchol.Solver.load(path, backend="cpu")):
+        result = owner.solve([0., 1.])
+        assert result.converged
+        np.testing.assert_allclose(canonical @ result.x, [0., 1.], atol=1e-8, rtol=0)
+
+
 def test_numpy_archive_round_trip(tmp_path):
     original = owner(seed=7)
     path = tmp_path / "factor-λ.apxchol"

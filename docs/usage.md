@@ -201,8 +201,9 @@ Their language-specific helpers differ:
 
 Every solve reports the same fields: the solution `x`, `iterations`,
 `residual` and `converged`, plus `solve_seconds`. For a matrix RHS, C++ returns
-one record per column, and Python and MATLAB/Octave return one entry per column
-in each field.
+one record per column. In Python and MATLAB/Octave, `x` holds the solution
+columns, each column has its own convergence statistics, and `solve_seconds`
+covers the whole native solve.
 
 Errors fall into two classes in every interface:
 
@@ -225,7 +226,8 @@ This check is always part of the solve. It usually costs one additional
 sparse matrix–vector product and norm reductions per RHS; trivial exact exits
 can avoid that work. Its cost is included in `solve_seconds`.
 
-A failed final check does not trigger more iterations or a different backend.
+If the recurrence appears to converge but the original residual exceeds tolerance,
+the solver continues on the same backend while iterations remain.
 The [precision contract](precision.md) explains where each backend checks the
 residual and how rounding affects it.
 
@@ -299,5 +301,5 @@ that GPU's compute and memory bandwidth.
 To solve many right-hand sides from a single thread, pass them to `solve(B)` as the
 columns of one matrix; the batched solver shares work between columns.
 
-Python releases the GIL during factorization, `solve` and `apply`, but holds it
-while reading the input matrix.
+Python releases the GIL during native setup, solve and preconditioner calls.
+Keep input arrays unchanged until the call returns.

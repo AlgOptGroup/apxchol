@@ -1,22 +1,26 @@
 # Precision and factor storage
 
-Graph storage, the assembled factor, the installed triangular-solve arrays and
-the outer iteration each have their own precision.
+Choose factor storage with `factor_options::factor_storage` in C++ or
+`factor_storage` in Python. The default is FP32 on CPU and Metal and scaled
+FP16 on CUDA. Python accepts `"auto"`, `"float16"`, `"float32"` and NumPy dtypes.
 
-| Stage | Representation | Reason |
-|---|---|---|
-| Mutable residual graph | FP32 weights; reads aggregate in FP64 | Storage and bandwidth; elimination appends weights; late residuals may be coalesced once |
-| Assembled factor | FP32 values | Construction factor, before dropping and storage rounding |
-| CPU triangular solves | FP32 storage by default; optional scaled FP16 off-diagonals. Batched solves store each sweep's result in FP32 | FP16 requires efficient conversion. Row sums remain FP64. FP32 results halve the bytes a gathered row moves |
-| CUDA triangular solves | Scaled FP16 off-diagonals by default; FP32 alternative. The last columns eliminated one at a time (at most 2048) are applied by their inverse, computed in FP64 and stored in FP32. For an ill-conditioned tail this can be less accurate than substitution | Reduced value traffic; GPU triangular-solve arithmetic is FP32. Those rows depend on each other in sequence, and the product spreads that work over the whole device. The inverse and its transpose take 2 K² FP32 values for K columns, 34 MB at K = 2048 |
-| FP16 scales and diagonals | FP32 | Retain scale range and diagonal quality |
-| Outer CPU/CUDA PCG | FP64 vectors and reductions. CUDA keeps the preconditioned residual in the FP32 its triangular solve produces. CPU batched solves widen it when they undo the permutation | Preserve the original-system iteration and residual accuracy. Widening that vector would not change a value |
-| Metal triangular solves | FP32 storage by default; optional scaled FP16 | Shared CUDA/Metal dataflow worker; FP32 arithmetic |
-| Metal PCG | Mixed FP32 and double-float; host FP64 exit residual | Metal has no native FP64 arithmetic; see below |
+| Stage | Precision |
+|---|---|
+| Mutable residual graph | FP32 edge weights. CPU and CUDA aggregate in FP64, Metal in double-float. |
+| Assembled factor | FP32 before dropping and storage rounding |
+| CPU triangular solve | FP32 or scaled FP16 off-diagonals, with FP64 row sums. Batch sweeps store their results in FP32. |
+| CUDA triangular solve | Scaled FP16 or FP32 off-diagonals, with FP32 arithmetic |
+| Metal triangular solve | FP32 or scaled FP16 off-diagonals, with FP32 arithmetic |
+| FP16 scales and diagonals | FP32 on all three backends |
+| CPU and CUDA iteration | FP64 vectors and reductions. CUDA retains the preconditioned residual in FP32. |
+| Metal iteration | FP32 and double-float arithmetic, with an FP64 residual check on the host |
 
-`factor_options::factor_storage` selects triangular-solve storage per solver (`automatic`, `fp16`, or `fp32`). Python exposes this as `factor_storage="auto"`, `"float16"` or `"float32"` (NumPy dtypes also work). The default is CPU/Metal FP32 and CUDA FP16; C++ owns parsing and default selection.
+CUDA applies the last dense block through an inverse computed in FP64 and
+stored in FP32. For an ill-conditioned block, applying the stored inverse can be less accurate than triangular substitution. The
+inverse and its transpose occupy up to 34 MB for 2,048 columns.
 
-Construction precision is independent of triangular-solve storage. Factor export and saved solvers carry the installed factor in its triangular-solve storage (FP32, or binary16 off-diagonals with FP32 diagonals and scales); Python returns it as float64. CPU solve inputs and results use FP64 arithmetic.
+Archives retain the installed factor after dropping and rounding. Python
+exports those rounded values in a float64 array.
 
 CPU FP16 is available on x86 CPUs with AVX/F16C and on Apple ARM64, including
 portable wheels. Unsupported explicit requests fail at setup. The CPU path
@@ -101,21 +105,21 @@ sweeps of some rows out of the FP32 range on every backend.
 
 ## Scaled FP16 contract
 
-`drop_tolerance` must be in [0, 1]; zero disables threshold dropping. For each
-column, let `s_j` be the maximum absolute off-diagonal factor value, or one
-for an empty/zero off-diagonal column. The threshold uses this scale before
-dropping. Compensation redistributes dropped mass among retained
-off-diagonals before narrowing, when any remain.
+`drop_tolerance` ranges from 0 to 1. Zero disables threshold dropping.
+Each column uses its largest absolute off-diagonal value as its scale, or
+one if all off-diagonals are zero. FP16 storage also uses one if the reciprocal
+scale or the diagonal divided by the scale is nonfinite in FP32. Dropping
+and rounding use the resulting scale. When entries
+remain, compensation redistributes the dropped mass before rounding.
 
-An off-diagonal is stored by native conversion of `L_ij / s_j` to FP16.
-Under the normal floating-point environment this rounds to nearest, ties to even.
-FP16 subnormals are flushed to signed zero. The scaled diagonal remains FP32
-and absorbs the off-diagonal rounding residual. Degenerate scales fall back
-to one before dropping; invalid final diagonals/scales are rejected.
+Each retained off-diagonal is divided by its column scale and converted to
+FP16. Conversion normally rounds to nearest with ties to even. FP16
+subnormals become signed zero. The FP32 diagonal absorbs the rounding
+residual. Invalid final diagonals or scales are rejected.
 
-Let `S` be the diagonal matrix of column scales `s_j`. CPU and CUDA solve with
-the scaled factor `L S^-1`: the forward sweep returns `S y`, and the backward
-sweep applies the reciprocal scale squared to its input. CPU
+Let `S` be the diagonal matrix of column scales. CPU and CUDA use the
+scaled factor `L S^-1`. Their forward sweep returns `S y` and the backward sweep divides
+each input by its squared column scale. CPU
 arithmetic widens to FP64, GPU triangular-solve arithmetic to FP32. A stored
 FP16 factor is not an FP16 outer solve. CPU and GPU-host preparation share the
 narrowing/flush rules in `lowprec.h`; CUDA and Metal finalize device-owned factors on the device.
@@ -185,8 +189,10 @@ Selection is deterministic for the same graph, candidates, selector state and
 actual thread team. Reusing one factor avoids the variability of rebuilding
 it; moving a host factor to a GPU does not change how it was constructed.
 
-Results are reproducible from run to run at a fixed thread count on the same
-hardware and build. Bit-for-bit reproducibility is not guaranteed across
+Solves that reuse the same prepared factor are reproducible with the same
+execution configuration, including backend, thread count, hardware and build.
+Reloading a Metal factor can change rounding, as described in the
+[archive guide](serialization.md). Bit-for-bit reproducibility is not guaranteed across
 releases: a release may change results, within the documented precision, when
 that makes setup or solves measurably faster or smaller. The changelog lists
 such changes.
