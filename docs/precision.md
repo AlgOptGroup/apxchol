@@ -67,6 +67,9 @@ For 707,883 rows, that workspace occupies about 2.7 GiB and the cached plan
 adds about 19 MiB, alongside the other solver storage. Admission requires
 enough free device memory to leave a 4 GiB margin. Unsupported operators
 or an optional allocation failure retain ordinary CUDA PCG.
+The workspace check runs on each call. A later call can use the recurrence
+after memory becomes available, including on another solver copy. Only
+structural operator rejection is cached permanently.
 The recurrence uses at most 15 iterations within the requested budget.
 If it reaches that limit and the original residual is still above tolerance,
 the solver continues each unfinished column with ordinary CUDA PCG within
