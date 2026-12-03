@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "apxchol/solver/pcg_cuda_kernels.h"
+#include "apxchol/solver/panel.h"
 #include "apxchol/solver/detail/cpu_parallel.h"
 #include "apxchol/solver/detail/gpu_pcg.h"
 #include "apxchol/solver/detail/pcg_restart.h"
@@ -301,7 +302,22 @@ private:
             commands.step(detail::gpu_pcg::operation::residual);
             commands.finalize(detail::gpu_pcg::kFinalizeCheck, 0);
         }
-        detail::gpu_pcg::solve(commands, std::max(max_iter, 0));
+        std::array<bool,Columns> exhausted{};
+        bool used_panel=false;
+        if constexpr(Columns==32) {
+            if(!laplacian && !x0 && max_iter>0 && spmv_lanes_==32) {
+                unsigned zeros=0;
+                for(unsigned q=0;q<32;++q)if(max_b[q]==0)zeros|=1u<<q;
+                used_panel=apxchol::detail::cuda_panel::run(op_->pair_cache,stream_,n_,vectors_,op_->matrix,spmv_lanes_,bnorm,zeros,
+                    max_iter,&commands,[](void* ptr,double* z){
+                        auto& cmd=*static_cast<iteration<Precond,32>*>(ptr);
+                        auto& v=cmd.s.vectors_;
+                        cmd.precond.trsv().template solve_LLt_dev<32>(v.r,z,&v.state->active,
+                            sizeof(cuda_pcg_kernels::solve_state)/sizeof(unsigned),cmd.s.stream_);
+                    },[](void* ptr){static_cast<iteration<Precond,32>*>(ptr)->step(detail::gpu_pcg::operation::multiply);}, exhausted);
+            }
+        }
+        if(!used_panel)detail::gpu_pcg::solve(commands,std::max(max_iter,0));
         cuda_pcg_kernels::finish<Columns>(stream_, n_, vectors_, op_->matrix, spmv_lanes_, laplacian, scales, bnorm);
         APXCHOL_PCG_CUDA_CHECK(cudaMemcpyAsync(h_state_, vectors_.state,
             Columns * sizeof(*vectors_.state), cudaMemcpyDeviceToHost, stream_));
@@ -321,7 +337,7 @@ private:
         for (unsigned q = 0; q < Columns; ++q) {
             iterations[q] = h_state_[q].iters;
             residuals[q] = h_state_[q].rr;
-            stopped[q] = h_state_[q].tolerance_stop != 0;
+            stopped[q] = h_state_[q].tolerance_stop != 0 || exhausted[q];
         }
         return stopped;
     }
@@ -467,6 +483,7 @@ private:
         std::vector<node_index> perm;
         // gpu_scaling::reference_scale, fixed at setup.
         double fp32_reference = 1.0;
+        mutable apxchol::detail::cuda_panel::Cache pair_cache;
         mutable std::once_flag subtotal_once;
         mutable std::shared_ptr<const cuda_pcg_kernels::subtotal_operator> subtotals;
         operator_storage() = default;
@@ -474,6 +491,7 @@ private:
         operator_storage& operator=(const operator_storage&) = delete;
         ~operator_storage() {
             const detail::cuda_device_scope scope(device, device >= 0);
+            pair_cache.plan.reset();
             subtotals.reset();
             for (void* pointer : std::initializer_list<void*>{matrix.row_ptr, matrix.col_idx,
                     matrix.values_f64, matrix.values_f32, matrix.row_map})

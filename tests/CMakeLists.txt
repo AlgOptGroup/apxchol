@@ -98,6 +98,11 @@ add_test(NAME factorize_reduced_team_incremental_degrees
 set_tests_properties(factorize_reduced_team_incremental_degrees PROPERTIES
     TIMEOUT 120 ENVIRONMENT "OMP_NUM_THREADS=8;OMP_THREAD_LIMIT=3;OMP_DYNAMIC=FALSE")
 if (APXCHOL_DEVICE STREQUAL "CUDA")
+    add_executable(panel_trial_test test_panel_trial.cu)
+    target_link_libraries(panel_trial_test PRIVATE apxchol::core)
+    set_target_properties(panel_trial_test PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
+    add_test(NAME gpu_panel_trial_threshold COMMAND panel_trial_test)
+    set_tests_properties(gpu_panel_trial_threshold PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
     # The CPU route must run in a fresh process with no visible CUDA devices;
     # automatic selection uses CPU; explicit GPU requests still fail.
     add_test(NAME solve_routes_no_cuda_device COMMAND unit_tests
