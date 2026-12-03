@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
+#include <future>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -944,5 +945,55 @@ TEST(GpuOperatorCsr, ReusableOwnersFollowTheirSetupDeviceAcrossThreads) {
         worker.join();
         if (failure) std::rethrow_exception(failure);
     }
+#endif
+}
+
+TEST(GpuOperatorCsr, SubtotalPanelCopiesKeepIndependentReturnAndScalarRoutes) {
+#if !defined(APXCHOL_USE_CUDA) || defined(APXCHOL_64BIT_NODE_INDICES)
+    GTEST_SKIP() << "32-bit-device CSR required";
+#else
+    if (!runtime_available()) GTEST_SKIP() << "CUDA unavailable";
+    constexpr int n = 65;
+    std::vector<apxchol::test::triplet> entries;
+    for (int c = 0; c < n; ++c)
+        for (int r = 0; r < n; ++r)
+            entries.push_back({r,c,c == r ? std::nextafter(128.,129.) : -1.});
+    const auto a = apxchol::test::from_triplets(n,n,entries);
+    std::vector<apxchol::node_index> perm(n);
+    for (int r=0;r<n;++r) perm[r]=n-r-1;
+    auto owner = std::make_unique<apxchol::detail::cuda_pcg>();
+    setup(*owner,a,perm);
+    ASSERT_FALSE(owner->fp32_operator());
+    apxchol::detail::cuda_pcg copy(*owner);
+    dense_matrix b(n,32), x(n,32), y(n,32);
+    for (int q=0;q<32;++q) for (int r=0;r<n;++r)
+        b(r,q)=q%3 ? (r+q)%11-5 : 0;
+    std::array<int,32> it{}; std::array<double,32> rr{};
+    const TestPreconditioner pre{n};
+    solve_panel<32>(*owner,pre,b,x,1e-10,0,it,rr,false);
+    EXPECT_EQ(pre.calls,0u);
+    auto first_copy = std::async(std::launch::async,[&] {
+        const TestPreconditioner other_pre{n};
+        std::array<int,32> other_iterations{};
+        std::array<double,32> other_residuals{};
+        solve_panel<32>(copy,other_pre,b,y,1e-10,20,other_iterations,other_residuals,false);
+    });
+    solve_panel<32>(*owner,pre,b,x,1e-10,20,it,rr,false);
+    first_copy.get();
+    EXPECT_EQ(x.data,y.data);
+    for (int q=0;q<32;++q) {
+        SCOPED_TRACE(q);
+        EXPECT_LE(independent_residual(a,b.col(q),x.col(q)),1e-10);
+        EXPECT_EQ(it[q]==0,q%3==0);
+    }
+    owner.reset();
+    solve_panel<32>(copy,pre,b,y,1e-10,20,it,rr,false,&x);
+    for (int q=0;q<32;++q) EXPECT_LE(independent_residual(a,b.col(q),y.col(q)),1e-10);
+    std::vector<double> rhs(&b(0,1),&b(0,1)+n), sol;
+    int iterations=0;double residual=0;
+    pcg_solve(copy,pre,rhs,sol,1e-10,20,iterations,residual,false);
+    EXPECT_LE(independent_residual(a,rhs,sol),1e-10);
+    solve_panel<32>(copy,pre,b,y,1e-10,20,it,rr,false);
+    for(int q=0;q<32;++q)for(int r=0;r<n;++r)EXPECT_EQ(x(r,q),y(r,q));
 #endif
 }

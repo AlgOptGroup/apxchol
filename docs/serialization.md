@@ -35,7 +35,11 @@ The file stores the factor after dropping and storage rounding, with its storage
 
 `factor_storage` and `drop_tolerance` have no effect: the file fixes both. Construction options such as the seed, partitioner and lumping are already represented in the saved factor.
 
-Loading reuses the stored factor. On CPU and CUDA it gives bit-identical solves at the same thread count. On Metal, setup orders each forward-solve row by thread timing, so a reloaded solver agrees with the original to FP32 rounding: preconditioner applications agree to 3e-7 relative on large grids, ecology2, G3_circuit and com-Youtube, and solutions to 5e-10. CPU, CUDA and Metal use one stored form, so a file saved by one backend loads on another; their kernels round differently, so solutions agree to the solve tolerance rather than bit for bit.
+Loading restores the stored factor and original operator. CPU solves are bit-identical at the same thread count. CUDA reloads can change solution bits, iteration counts and runtime even at the same panel width. Reloading a device-built factor can change the RHS scaling reference from the operator's diagonal to the stored factor's diagonal.
+
+CUDA rebuilds its optional plans on first use. Shared sums require repeated exact −1 off-diagonal entries. The flexible recurrence requires a 32-column SDDM solve without an initial guess and the operator pattern described in the [precision guide](precision.md). Admission also depends on available device memory. Ineligible inputs or rejected allocations retain the ordinary CUDA recurrence or multiply. Reloading can therefore change the selected path. The original-system residual check still determines convergence.
+
+On Metal, setup orders each forward-solve row by thread timing, so a reloaded solver agrees with the original to FP32 rounding: preconditioner applications agree to 3e-7 relative on large grids, ecology2, G3_circuit and com-Youtube, and solutions to 5e-10. CPU, CUDA and Metal use one stored form, so a file saved by one backend loads on another. Their kernels round differently, so solutions agree to the solve tolerance rather than bit for bit.
 
 ## Stored preconditioner
 
