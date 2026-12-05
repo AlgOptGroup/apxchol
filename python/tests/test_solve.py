@@ -949,3 +949,14 @@ def test_execution_failures_raise_runtime_error():
     solver = apxchol.factorize(sp.identity(4, format="csc") * 1e-30, backend="cpu")
     with pytest.raises(RuntimeError, match="finite range"):
         solver.solve(np.full(4, 1e300))
+
+
+def test_boolean_system_matrix_is_rejected():
+    # A Boolean matrix is a graph pattern. Only as_operator accepts it.
+    A = sp.csc_matrix(np.eye(2, dtype=bool))
+    b = np.ones(2)
+    for call in (lambda: apxchol.solve(A, b, backend="cpu"),
+                 lambda: apxchol.factorize(A, backend="cpu"),
+                 lambda: apxchol.Solver.from_csc(A.data, A.indices, A.indptr, backend="cpu")):
+        with pytest.raises(ValueError, match="as_operator"):
+            call()
