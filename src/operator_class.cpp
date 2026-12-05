@@ -345,26 +345,35 @@ csc_matrix<double> lump_positive_offdiagonals(csc_ref<double> A, std::int64_t& r
     const node_index* inner = A.idx;
     const double* value = A.val;
 
-    // PASS 1, per column k: the positive off-diagonal mass it carries (by
-    // symmetry row k's, which a_kk absorbs) in stored order, and the entries
-    // that stay. An entry stays unless its final value is exactly zero: a
-    // positive off-diagonal is zeroed, a diagonal gains the mass, the rest
-    // keep their value. Each column's work is serial, so the split cannot
-    // change a value.
+    // The positive off-diagonal mass each vertex absorbs, summed from the
+    // lower triangle only: these are the coefficients make_graph_from_operator
+    // classifies grounding from, so a tolerated asymmetry cannot leave a
+    // spurious diagonal excess. Visiting columns in order adds vertex k's terms
+    // in the order of its own sorted column, so an exactly symmetric input
+    // gets the same sums as a per-column scan.
     std::vector<double> add(static_cast<std::size_t>(n), 0.0);
+    for (std::int64_t k = 0; k < n; ++k)
+        for (edge_index q = outer[k]; q < outer[k + 1]; ++q) {
+            const auto row = static_cast<std::int64_t>(inner[q]);
+            if (row > k && value[q] > 0.0) {
+                add[static_cast<std::size_t>(k)] += value[q];
+                add[static_cast<std::size_t>(row)] += value[q];
+            }
+        }
+
+    // PASS 1, per column k: the entries that stay. An entry stays unless its
+    // final value is exactly zero: a positive off-diagonal is zeroed, a
+    // diagonal gains the mass, the rest keep their value. Each column's work
+    // is serial, so the split cannot change a value.
     std::vector<edge_index> kept(static_cast<std::size_t>(n) + 1, 0);
     std::int64_t positives = 0;
     #pragma omp parallel reduction(+ : positives)
     {
         const auto [lo, hi] = work_balanced_range(outer, n);
         for (std::int64_t k = lo; k < hi; ++k) {
-            double p = 0.0;
-            for (edge_index q = outer[k]; q < outer[k + 1]; ++q) {
-                if (inner[q] == static_cast<node_index>(k)) continue;
-                const double v = value[q];
-                if (v > 0.0) { p += v; ++positives; }
-            }
-            add[static_cast<std::size_t>(k)] = p;
+            for (edge_index q = outer[k]; q < outer[k + 1]; ++q)
+                if (inner[q] != static_cast<node_index>(k) && value[q] > 0.0) ++positives;
+            const double p = add[static_cast<std::size_t>(k)];
             edge_index count = 0;
             bool absorbed = p == 0.0;
             for (edge_index q = outer[k]; q < outer[k + 1]; ++q) {

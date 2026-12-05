@@ -16,13 +16,22 @@ inline void validate_adopted_operator(csc_ref<double> A,
         throw std::invalid_argument("apxchol: factor dimension does not match the operator");
     require_operator(A, positive_offdiag_tolerance);
     if (!F.sddm) {
+        // Off-diagonal sums from the lower triangle only, the coefficients
+        // factorization classified, so a factor built from A is accepted for A.
+        const auto n = static_cast<std::size_t>(A.n);
+        std::vector<double> diagonals(n, 0.0), positives(n, 0.0), degrees(n, 0.0);
+        for (node_index col = 0; col < A.n; ++col)
+            for (edge_index p = A.ptr[col]; p < A.ptr[col + 1]; ++p) {
+                const node_index row = A.idx[p];
+                const double v = A.val[p];
+                if (row == col) diagonals[col] = v;
+                else if (row < col) continue;
+                else if (v > 0) { positives[col] += v; positives[row] += v; }
+                else { degrees[col] -= v; degrees[row] -= v; }
+            }
         for (node_index col = 0; col < A.n; ++col) {
-            double diagonal = 0, positive = 0, degree = 0;
-            for (edge_index p = A.ptr[col]; p < A.ptr[col + 1]; ++p)
-                if (A.idx[p] == col) diagonal = A.val[p];
-                else if (A.val[p] > 0) positive += A.val[p];
-                else degree -= A.val[p];
-            diagonal += positive;
+            const double diagonal = diagonals[col] + positives[col];
+            const double degree = degrees[col];
             if (diagonal - degree > diagonal * 1e-12)
                 throw std::invalid_argument("a Laplacian factor cannot precondition an SDDM operator");
         }

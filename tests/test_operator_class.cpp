@@ -926,3 +926,33 @@ TEST(CscView, DenseViewsAreChecked) {
     EXPECT_EQ(X, Y);
     EXPECT_EQ(cold.columns[0].iterations, warm.columns[0].iterations);
 }
+
+// Factorization classifies grounding from the canonical lower coefficients.
+// Lumping and factor adoption must read the same values, or an asymmetry the
+// operator check tolerates leaves a spurious diagonal excess.
+
+TEST(CanonicalLowerCoefficients, SolverAdoptsTheFactorBuiltFromItsOperator) {
+    const Sparse A = assemble(2, {{0, 0, 1.0}, {1, 1, 1.0},
+                                  {1, 0, -1.0}, {0, 1, -(1.0 - 5e-11)}});
+    auto F = apxchol::factorize(apxchol::test::csc(A));
+    EXPECT_FALSE(F.sddm);   // the lower coefficient -1 gives zero row sums
+    EXPECT_NO_THROW(apxchol::solver(apxchol::test::csc(A), std::move(F), on_cpu));
+}
+
+TEST(CanonicalLowerCoefficients, AsymmetricLumpedEntryKeepsALaplacianUngrounded) {
+    // Zero row sums by the lower triangle, rank 2, one positive pair whose
+    // upper entry exceeds the lower one by 2^-37.
+    const double e = std::ldexp(1.0, -37);
+    const Sparse A = assemble(3, {
+        {0, 0, 3.0}, {1, 1, 1.875}, {2, 2, 0.875},
+        {1, 0, -2.0}, {0, 1, -2.0},
+        {2, 0, -1.0}, {0, 2, -1.0 - e},
+        {2, 1, 0.125}, {1, 2, 0.125 + e},
+    });
+    apxchol::solve_options options = on_cpu;
+    options.factor_opts.positive_offdiag_tolerance = 0.1;
+    auto F = apxchol::factorize(apxchol::test::csc(A), options.factor_opts);
+    EXPECT_EQ(F.lumped_offdiag, 2);
+    EXPECT_FALSE(F.sddm);
+    EXPECT_NO_THROW(apxchol::solver(apxchol::test::csc(A), std::move(F), options));
+}
