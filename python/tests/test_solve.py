@@ -958,5 +958,8 @@ def test_boolean_system_matrix_is_rejected():
     for call in (lambda: apxchol.solve(A, b, backend="cpu"),
                  lambda: apxchol.factorize(A, backend="cpu"),
                  lambda: apxchol.Solver.from_csc(A.data, A.indices, A.indptr, backend="cpu")):
-        with pytest.raises(ValueError, match="as_operator"):
+        with pytest.raises(ValueError, match="as_operator.*numeric dtype"):
             call()
+    # A Boolean diagonal has no edges, so as_operator returns it unchanged.
+    # The numeric cast the message names is accepted.
+    assert apxchol.solve(A.astype(np.float64), b, backend="cpu").converged
