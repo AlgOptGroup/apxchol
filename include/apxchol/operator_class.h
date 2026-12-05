@@ -74,6 +74,7 @@
 #include "apxchol/detail/operator_options.h"
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace apxchol::detail {
 
@@ -159,6 +160,16 @@ operator_scan require_operator(csc_ref<double> A,
 
 /// The error require_operator reports for a rows x cols matrix that is not square.
 [[noreturn]] void throw_operator_not_square(std::int64_t rows, std::int64_t cols);
+
+/// Per-vertex sums of `A`'s off-diagonal entries below the diagonal, each
+/// added to both endpoints: `positive` gets the positive values and, when
+/// given, `degree` the negated non-positive ones. These are the coefficients
+/// make_graph_from_operator classifies grounding from, so lumping and factor
+/// adoption read them here and cannot drift from it. Columns are visited in
+/// order, so on an exactly symmetric, sorted input vertex k's terms are added
+/// in the order of its own column.
+void lower_offdiagonal_sums(csc_ref<double> A, std::vector<double>& positive,
+                            std::vector<double>* degree = nullptr);
 
 /// The M-matrix lumping of `A` as a new matrix; `removed` receives the number
 /// of stored positive off-diagonal ENTRIES removed (two per pair, both

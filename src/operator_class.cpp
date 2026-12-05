@@ -338,6 +338,26 @@ static double lumped_value(node_index row, std::int64_t col, double v, double p,
     return v + p;
 }
 
+void lower_offdiagonal_sums(csc_ref<double> A, std::vector<double>& positive,
+                            std::vector<double>* degree) {
+    const auto n = static_cast<std::size_t>(A.n);
+    positive.assign(n, 0.0);
+    if (degree) degree->assign(n, 0.0);
+    for (node_index col = 0; col < A.n; ++col)
+        for (edge_index q = A.ptr[col]; q < A.ptr[col + 1]; ++q) {
+            const node_index row = A.idx[q];
+            if (row <= col) continue;
+            const double v = A.val[q];
+            if (v > 0.0) {
+                positive[col] += v;
+                positive[row] += v;
+            } else if (degree) {
+                (*degree)[col] -= v;
+                (*degree)[row] -= v;
+            }
+        }
+}
+
 csc_matrix<double> lump_positive_offdiagonals(csc_ref<double> A, std::int64_t& removed) {
     removed = 0;
     const std::int64_t n = A.n;
@@ -345,21 +365,9 @@ csc_matrix<double> lump_positive_offdiagonals(csc_ref<double> A, std::int64_t& r
     const node_index* inner = A.idx;
     const double* value = A.val;
 
-    // The positive off-diagonal mass each vertex absorbs, summed from the
-    // lower triangle only: these are the coefficients make_graph_from_operator
-    // classifies grounding from, so a tolerated asymmetry cannot leave a
-    // spurious diagonal excess. Visiting columns in order adds vertex k's terms
-    // in the order of its own sorted column, so an exactly symmetric input
-    // gets the same sums as a per-column scan.
-    std::vector<double> add(static_cast<std::size_t>(n), 0.0);
-    for (std::int64_t k = 0; k < n; ++k)
-        for (edge_index q = outer[k]; q < outer[k + 1]; ++q) {
-            const auto row = static_cast<std::int64_t>(inner[q]);
-            if (row > k && value[q] > 0.0) {
-                add[static_cast<std::size_t>(k)] += value[q];
-                add[static_cast<std::size_t>(row)] += value[q];
-            }
-        }
+    // The positive mass each vertex absorbs, from the lower triangle only.
+    std::vector<double> add;
+    lower_offdiagonal_sums(A, add);
 
     // PASS 1, per column k: the entries that stay. An entry stays unless its
     // final value is exactly zero: a positive off-diagonal is zeroed, a
