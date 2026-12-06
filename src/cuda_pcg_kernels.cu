@@ -167,10 +167,48 @@ finalize_kernel(const double* part, int blocks, solve_state* state, unsigned mod
     }
 }
 
+// Width 32: each warp evaluates all 32 columns of one stored row, lane q for
+// column q, so a nonzero's 32 panel entries are one contiguous 256-byte read.
+// Partials keep the layout the alpha finalizer reads.
+template<class Value>
+__global__ void __launch_bounds__(kBlockThreads)
+direct_panel_product(std::int64_t n, workspace v, const int* ptr, const int* col,
+                     const Value* values, const int* row_map) {
+    if (!any_active<32>(v.state)) return;
+    const unsigned q = threadIdx.x % 32, warp = threadIdx.x / 32;
+    double dot = 0;
+    if (v.state[q].active) {
+        for (std::int64_t tile = blockIdx.x; tile * 16 < n; tile += gridDim.x) {
+            for (unsigned k = warp; k < 16; k += kWarps) {
+                const auto row = tile * 16 + k;
+                if (row >= n) break;
+                double sum = 0;
+                for (int e = ptr[row]; e < ptr[row + 1]; ++e)
+                    sum = __fma_rn(double(values[e]), v.p[std::int64_t(col[e]) * 32 + q], sum);
+                const auto i = std::int64_t(row_map ? row_map[row] : row) * 32 + q;
+                v.ap[i] = sum;
+                dot = __fma_rn(sum, v.p[i], dot);
+            }
+        }
+    }
+    __shared__ double partial[kWarps][32];
+    partial[warp][q] = dot;
+    __syncthreads();
+    if (warp == 0) {
+        double total = 0;
+        for (int w = 0; w < kWarps; ++w) total += partial[w][q];
+        v.partial[blockIdx.x * 32 + q] = total;
+    }
+}
+
 template<unsigned Columns, class Value>
 void multiply(cudaStream_t stream, std::int64_t n, workspace v,
               const operator_csr& a, const Value* values, int lanes) {
     const int grid = pcg_blocks(n * lanes);
+    if constexpr (Columns == 32) {
+        direct_panel_product<<<grid, kBlockThreads, 0, stream>>>(n, v, a.row_ptr, a.col_idx, values, a.row_map);
+        return;
+    }
     // The widest panel is multiplied in groups of kMultiplyColumns columns:
     // each pass gathers from a slice of the direction panel small enough to
     // stay in the device cache, at the cost of reading the operator once per
