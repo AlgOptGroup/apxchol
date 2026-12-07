@@ -16,9 +16,7 @@ APXCHOL_GPU_FUNCTION bits_type priority(unsigned bucket, unsigned ordinal) {
 APXCHOL_GPU_FUNCTION bits_type draw_bits(unsigned u, unsigned v, bits_type seed) {
     auto z = seed ^ (bits_type(u) * bits_type(0x9E3779B97F4A7C15UL)) ^
         (bits_type(v) * bits_type(0xBF58476D1CE4E5B9UL));
-    z = (z ^ (z >> 30)) * bits_type(0xBF58476D1CE4E5B9UL);
-    z = (z ^ (z >> 27)) * bits_type(0x94D049BB133111EBUL);
-    return (z ^ (z >> 31)) >> 11;
+    return apxchol::detail::random_bits::mix(z) >> 11;
 }
 template<class Wide> struct Coalesced { Wide value; unsigned end; };
 template<class Math, class Input>

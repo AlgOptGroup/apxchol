@@ -44,10 +44,7 @@ struct gpu_device_selection_content {
 
 APXCHOL_GPU_SELECTION_HD inline constexpr std::uint64_t
 gpu_device_selection_mix(std::uint64_t value) noexcept {
-    value += 0x9E3779B97F4A7C15ULL;
-    value = (value ^ (value >> 30)) * 0xBF58476D1CE4E5B9ULL;
-    value = (value ^ (value >> 27)) * 0x94D049BB133111EBULL;
-    return value ^ (value >> 31);
+    return random_bits::mix(value + 0x9E3779B97F4A7C15ULL);
 }
 
 APXCHOL_GPU_SELECTION_HD inline constexpr std::uint64_t
