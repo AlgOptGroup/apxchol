@@ -1072,16 +1072,17 @@ private:
     // The four-column panels' plan, built with the factor so the shared state
     // never changes after setup. Adoption passes the capsule's row pointers,
     // which move into s only at its final commit.
+    // Rows longer than this are split across warps in the panel plans, whose
+    // eight sparse lanes cover a row eight times more slowly than a scalar warp.
+    static constexpr unsigned kPanelSplitMin = 128;
     static void build_lane_plans(state& s, const int* L_row_ptr, const int* LT_row_ptr) {
         std::array<detail::dataflow_device_plan, 2> next{};
         try {
             for (unsigned reverse = 0; reverse < 2; ++reverse) {
                 next[reverse] = detail::build_dataflow_device_plan(
                     static_cast<int>(s.m), reverse, static_cast<int>(s.nnz),
-                    reverse ? LT_row_ptr : L_row_ptr, s.df_split_min[reverse],
+                    reverse ? LT_row_ptr : L_row_ptr, int(kPanelSplitMin),
                     nullptr, nullptr, 8, planned_rows(s));
-                if (next[reverse].n_slots > s.df_slots)
-                    throw std::logic_error("GPU RHS-lane plan changed segment storage");
             }
         } catch (...) {
             for (auto& plan : next) {
@@ -1090,6 +1091,9 @@ private:
             }
             throw;
         }
+        // Panel plans split rows sooner, so they may need more partial slots;
+        // the workspace is allocated after this and sizes its tags from df_slots.
+        for (const auto& plan : next) s.df_slots = std::max(s.df_slots, plan.n_slots);
         s.lane_plans = next;
         // The plan is part of the factor's device footprint, not of adoption.
         for (const auto& plan : next) s.factor_bytes += plan.bytes;
