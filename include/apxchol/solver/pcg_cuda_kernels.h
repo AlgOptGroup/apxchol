@@ -2,6 +2,7 @@
 #include <cuda_runtime.h>
 #include <cstdint>
 #include <array>
+#include <memory>
 #include "apxchol/solver/detail/gpu_pcg.h"
 
 // CUDA launch boundary for the common PCG kernels. Both operator storage
@@ -49,6 +50,12 @@ bool try_build_permuted_operator_csr(
 /// buffer the caller provides must hold Columns * kMaxBlocks doubles.
 inline constexpr int kBlockThreads = 256;
 inline constexpr int kMaxBlocks    = 2048;
+
+// Immutable optional recurrence plan; callers own their stream-local guard words.
+struct subtotal_operator;
+std::shared_ptr<const subtotal_operator> build_subtotals(int n, const operator_csr& matrix);
+void multiply_subtotals(cudaStream_t stream, int n, workspace vectors, const operator_csr& matrix,
+                        const subtotal_operator& plan, unsigned* flags);
 
 /// The fixed grid for `units` work items (n * Columns panel elements of a
 /// vector kernel, n * LANES for the SpMV): min(ceil(units / kBlockThreads), kMaxBlocks), at

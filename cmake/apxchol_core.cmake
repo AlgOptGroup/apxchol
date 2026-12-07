@@ -87,7 +87,7 @@ function(_apxchol_configure_core target)
         target_compile_options(${target} PRIVATE
             "$<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:-Xcompiler=-Wno-unknown-pragmas>")
         target_sources(${target} PRIVATE ${root}/src/cuda_dataflow.cu
-            ${root}/src/cuda_block_frontend.cu ${root}/src/cuda_round_shadow.cu ${root}/src/cuda_pcg_kernels.cu)
+            ${root}/src/cuda_block_frontend.cu ${root}/src/cuda_round_shadow.cu ${root}/src/cuda_pcg_kernels.cu ${root}/src/port_panel.cu)
         target_compile_definitions(${target} PUBLIC APXCHOL_USE_CUDA)
         # Static cudart keeps installed libraries independent of the Toolkit.
         target_link_libraries(${target} PUBLIC CUDA::cudart_static)
