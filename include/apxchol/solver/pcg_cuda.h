@@ -157,6 +157,39 @@ public:
     /// Threads per row of the SpMV resolved from the average row length.
     int spmv_lanes() const { return spmv_lanes_; }
 
+    /// The memory-dependent choices of a 32-column solve.
+    struct panel_path {
+        bool subtotals = false;   // shared subtotal plan and this copy's flags
+        bool recurrence = false;  // #177's first iterations, workspace held
+        bool operator==(const panel_path&) const = default;
+    };
+    /// Fixes this copy's 32-column path until release_panel_path(), so every
+    /// panel of one call takes the same path whatever memory other copies
+    /// hold. Builds the shared subtotal plan first, which only the first
+    /// caller does. recurrence requests the #177 workspace; the caller passes
+    /// false when the call is not eligible for it.
+    panel_path hold_panel_path(bool recurrence) {
+        const detail::cuda_device_scope device(device_, detail::cuda_device_scope::checked{});
+        panel_path path;
+        if (subtotal_eligible()) {
+            build_subtotals();
+            path.subtotals = subtotals_ready();
+        }
+        held_ = true;
+        if (recurrence) {
+            recurrence_ = apxchol::detail::cuda_panel::acquire(op_->pair_cache, stream_,
+                static_cast<int>(n_), op_->matrix, spmv_lanes_);
+            path.recurrence = recurrence_ != nullptr;
+        }
+        return path;
+    }
+    /// Returns to choosing per call; frees the held recurrence workspace.
+    void release_panel_path() noexcept {
+        const detail::cuda_device_scope device(device_, device_ >= 0);
+        recurrence_.reset();
+        held_ = false;
+    }
+
 private:
     template<unsigned Columns, class Precond>
     void solve_columns(const Precond& precond, const_matrix_ref b_host, matrix_ref x_host,
@@ -308,13 +341,15 @@ private:
             if(!laplacian && !x0 && max_iter>0 && spmv_lanes_==32) {
                 unsigned zeros=0;
                 for(unsigned q=0;q<32;++q)if(max_b[q]==0)zeros|=1u<<q;
+                if(!held_ || recurrence_)
                 used_panel=apxchol::detail::cuda_panel::run(op_->pair_cache,stream_,n_,vectors_,op_->matrix,spmv_lanes_,bnorm,zeros,
                     max_iter,&commands,[](void* ptr,double* z){
                         auto& cmd=*static_cast<iteration<Precond,32>*>(ptr);
                         auto& v=cmd.s.vectors_;
                         cmd.precond.trsv().template solve_LLt_dev<32>(v.r,z,&v.state->active,
                             sizeof(cuda_pcg_kernels::solve_state)/sizeof(unsigned),cmd.s.stream_);
-                    },[](void* ptr){static_cast<iteration<Precond,32>*>(ptr)->step(detail::gpu_pcg::operation::multiply);}, exhausted);
+                    },[](void* ptr){static_cast<iteration<Precond,32>*>(ptr)->step(detail::gpu_pcg::operation::multiply);}, exhausted,
+                    recurrence_.get());
             }
         }
         if(!used_panel)detail::gpu_pcg::solve(commands,std::max(max_iter,0));
@@ -372,16 +407,9 @@ private:
         }
         void step(detail::gpu_pcg::operation op) const {
             if constexpr (Columns == 32) {
-                if (op == detail::gpu_pcg::operation::multiply && s.spmv_lanes_ == 32 &&
-                    !s.op_->matrix.fp32 && s.n_ <= (1 << 20)) {
-                    std::call_once(s.op_->subtotal_once, [&] {
-                        s.op_->subtotals = cuda_pcg_kernels::build_subtotals(
-                            static_cast<int>(s.n_), s.op_->matrix);
-                    });
-                    if (s.op_->subtotals && !s.subtotal_unavailable_ && !s.subtotal_flags_)
-                        s.subtotal_unavailable_ = !optional_cuda_allocation(
-                            cudaMalloc(&s.subtotal_flags_,2*sizeof(unsigned)), "CUDA subtotal flags");
-                    if (s.subtotal_flags_) {
+                if (op == detail::gpu_pcg::operation::multiply && s.subtotal_eligible()) {
+                    s.build_subtotals();
+                    if (s.subtotals_ready()) {
                         cuda_pcg_kernels::multiply_subtotals(s.stream_, static_cast<int>(s.n_),
                             s.vectors_, s.op_->matrix, *s.op_->subtotals, s.subtotal_flags_);
                         return;
@@ -400,6 +428,20 @@ private:
             return active;
         }
     };
+
+    bool subtotal_eligible() const {
+        return spmv_lanes_ == 32 && !op_->matrix.fp32 && n_ <= (1 << 20);
+    }
+    // Builds the shared plan on first use and this copy's flags once.
+    void build_subtotals() {
+        std::call_once(op_->subtotal_once, [&] {
+            op_->subtotals = cuda_pcg_kernels::build_subtotals(static_cast<int>(n_), op_->matrix);
+        });
+        if (op_->subtotals && !subtotal_unavailable_ && !subtotal_flags_ && !held_)
+            subtotal_unavailable_ = !optional_cuda_allocation(
+                cudaMalloc(&subtotal_flags_, 2 * sizeof(unsigned)), "CUDA subtotal flags");
+    }
+    bool subtotals_ready() const { return op_->subtotals && subtotal_flags_; }
 
     static void release_workspace(cuda_pcg_kernels::workspace& vectors, cuda_pcg_kernels::solve_state*& host) noexcept {
         for (void* pointer : std::initializer_list<void*>{vectors.x, vectors.r, vectors.ap,
@@ -462,6 +504,8 @@ private:
         // A failed setup may own arrays before ready_ becomes true.
         const detail::cuda_device_scope device(device_, device_ >= 0);
         release_workspace(vectors_, h_state_);
+        recurrence_.reset();
+        held_ = false;
         if (subtotal_flags_) (void)cudaFree(subtotal_flags_);
         subtotal_flags_ = nullptr;
         subtotal_unavailable_ = false;
@@ -508,6 +552,10 @@ private:
     // Per-copy: the solve stream, vectors and host-visible exit state.
     unsigned* subtotal_flags_ = nullptr;
     bool subtotal_unavailable_ = false;
+    // Between hold_panel_path() and release_panel_path(): no per-call
+    // allocation decides the path, and recurrence_ is the held workspace.
+    bool held_ = false;
+    std::unique_ptr<apxchol::detail::cuda_panel::Workspace> recurrence_;
     cudaStream_t stream_ = nullptr;
     cuda_pcg_kernels::workspace vectors_{};
     cuda_pcg_kernels::solve_state* h_state_ = nullptr;

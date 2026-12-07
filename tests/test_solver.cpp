@@ -1868,6 +1868,60 @@ TEST(Solver, CudaWidePanelsPreserveStoppedColumnsAndScalarReuse) {
     }
 }
 
+// Full 32-column panels of one call run concurrently on route copies. Each
+// panel must match the same panel solved on its own, bit for bit.
+TEST(Solver, CudaConcurrentPanelsMatchPanelsSolvedOneAtATime) {
+    if (!cuda_device_present()) GTEST_SKIP() << "No CUDA devices";
+    const scoped_omp_threads threads(4);
+    std::vector<test::triplet> ring;
+    constexpr int n = 4096;
+    for (int i = 0; i < n; ++i) {
+        ring.push_back({i, i, 4.0});
+        for (const int offset : {1, 64}) {
+            const int j = (i + offset) % n;
+            ring.push_back({i, j, -1.0});
+            ring.push_back({j, i, -1.0});
+        }
+    }
+    const Sparse laplacian = test::from_triplets(n, n, ring);
+    const Sparse sddm = operator_matrix(4097);
+    for (const Sparse* matrix : {&sddm, &laplacian}) {
+        const int rows = static_cast<int>(matrix->rows);
+        constexpr int width = 4 * 32 + 5;
+        Dense rhs(rows, width), guess(rows, width);
+        for (int q = 0; q < width; ++q) {
+            Dense exact(rows, 1);
+            for (int i = 0; i < rows; ++i) exact(i, 0) = std::sin((i + 1) * (q + 1) * 0.11) + 0.1 * q;
+            if (matrix == &laplacian) subtract_mean(exact.col(0));
+            set_col(rhs, q, test::multiply(*matrix, exact.col(0)));
+            set_col(guess, q, affine(0.5, exact.col(0), 0.0));
+        }
+        auto options = cpu_options();
+        options.backend = apxchol::solve_backend::gpu;
+        apxchol::solver owner(test::csc(*matrix), options);
+        for (const bool warm : {false, true}) {
+            SCOPED_TRACE(::testing::Message() << rows << ' ' << warm);
+            Dense together(rows, width);
+            const auto all = owner.solve(std::as_const(rhs).view(), together.view(), 1e-10, 400,
+                                         warm ? std::as_const(guess).view() : apxchol::const_matrix_view{});
+            for (int first = 0; first < width; first += 32) {
+                const int count = std::min(32, width - first);
+                const apxchol::const_matrix_view b{rhs.data.data() + std::size_t(first) * rows, rows, count, rows};
+                const apxchol::const_matrix_view x0{guess.data.data() + std::size_t(first) * rows, rows, count, rows};
+                Dense alone(rows, count);
+                const auto part = owner.solve(b, alone.view(), 1e-10, 400,
+                                              warm ? x0 : apxchol::const_matrix_view{});
+                for (int q = 0; q < count; ++q) {
+                    SCOPED_TRACE(first + q);
+                    EXPECT_EQ(part.columns[q].iterations, all.columns[first + q].iterations);
+                    EXPECT_TRUE(part.columns[q].converged);
+                    EXPECT_TRUE(std::ranges::equal(alone.col(q), together.col(first + q)));
+                }
+            }
+        }
+    }
+}
+
 TEST(Solver, CudaWidePanelsNarrowWhenDeviceMemoryIsShort) {
     if (!cuda_device_present()) GTEST_SKIP() << "No CUDA devices";
     const scoped_omp_threads threads(2);
