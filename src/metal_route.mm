@@ -126,16 +126,7 @@ id<MTLComputePipelineState> make_pipeline(id<MTLDevice> device, id<MTLLibrary> l
     [values setConstantValue:&factor_fp16 type:MTLDataTypeBool atIndex:3];
     [values setConstantValue:&columns type:MTLDataTypeUInt atIndex:4];
     [values setConstantValue:&independent type:MTLDataTypeBool atIndex:5];
-    NSError* err = nil;
-    id<MTLFunction> fn = [library newFunctionWithName:[NSString stringWithUTF8String:name]
-                                       constantValues:values
-                                                error:&err];
-    if (fn == nil)
-        throw std::runtime_error(std::string("Metal function ") + name + ": " + describe(err));
-    id<MTLComputePipelineState> pipe = [device newComputePipelineStateWithFunction:fn error:&err];
-    if (pipe == nil)
-        throw std::runtime_error(std::string("Metal pipeline ") + name + ": " + describe(err));
-    return pipe;
+    return metal::make_pipeline(device, library, name, values);
 }
 
 pipelines make_pipelines(id<MTLDevice> device, id<MTLLibrary> library, unsigned columns) {
