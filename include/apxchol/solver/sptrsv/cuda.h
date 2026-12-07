@@ -1044,7 +1044,7 @@ public:
 private:
     void reserve_panel_workspace(unsigned columns) const {
         if (columns <= ws_.panel_capacity) return;
-        const std::size_t tags = static_cast<std::size_t>(data_->m) + data_->df_slots;
+        const std::size_t tags = static_cast<std::size_t>(data_->m) + data_->df_panel_slots;
         if (tags > std::numeric_limits<unsigned>::max() / columns)
             throw std::overflow_error("GPU RHS panel exceeds packed tag range");
         sptrsv_value_t* next_y = nullptr;
@@ -1091,9 +1091,10 @@ private:
             }
             throw;
         }
-        // Panel plans split rows sooner, so they may need more partial slots;
-        // the workspace is allocated after this and sizes its tags from df_slots.
-        for (const auto& plan : next) s.df_slots = std::max(s.df_slots, plan.n_slots);
+        // Panel plans split rows sooner, so they may need more partial slots
+        // than the scalar plans. Only the panel workspace is sized for them.
+        s.df_panel_slots = s.df_slots;
+        for (const auto& plan : next) s.df_panel_slots = std::max(s.df_panel_slots, plan.n_slots);
         s.lane_plans = next;
         // The plan is part of the factor's device footprint, not of adoption.
         for (const auto& plan : next) s.factor_bytes += plan.bytes;
@@ -1105,7 +1106,7 @@ private:
                             unsigned active_stride = 1, float* out32 = nullptr) const {
         // Initialize roots, then solve each direction with the shared dataflow worker.
         const int m = static_cast<int>(data_->m);
-        const unsigned tag_count = unsigned(data_->m) + unsigned(data_->df_slots);
+        const unsigned tag_count = unsigned(data_->m) + unsigned(Columns == 1 ? data_->df_slots : data_->df_panel_slots);
         auto* const y = Columns == 1 ? ws_.d_y : ws_.d_panel_y;
         auto* const tags = Columns == 1 ? ws_.d_df_tag : ws_.d_df_panel_tag;
         // Panels: the forward sweep publishes into y used as its tag array and
@@ -1176,7 +1177,8 @@ private:
         detail::gpu_dataflow::segment* d_fwd_segments = nullptr;
         detail::gpu_dataflow::segment* d_bck_segments = nullptr;
         int           fwd_batches = 0, bck_batches = 0;
-        int           df_slots = 0;                // extra tagged words for the segment partials
+        int           df_slots = 0;                // extra tagged words for the scalar plans' segment partials
+        int           df_panel_slots = 0;          // the same for the panel plans (at least df_slots)
         int           df_split_rows = 0;           // rows the plan split (both directions summed)
         int           df_grid         = 0;
         std::array<unsigned, 2> df_split_min{};
