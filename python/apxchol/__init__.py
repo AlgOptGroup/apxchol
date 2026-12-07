@@ -214,6 +214,9 @@ class Solver:
         data, indices, indptr = map(np.asarray, (data, indices, indptr))
         if np.iscomplexobj(data):
             raise ValueError("A must be real; apxchol solves real symmetric systems")
+        if data.dtype == np.bool_:
+            raise ValueError("A is a Boolean matrix. Convert a graph pattern with "
+                             "apxchol.as_operator(A), or pass the system matrix with a numeric dtype.")
         if indices.dtype.kind not in "iu" or indptr.dtype.kind not in "iu":
             raise ValueError("indices and indptr must have integer dtype")
         options = _solver_options(**opts)

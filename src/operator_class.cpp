@@ -338,6 +338,26 @@ static double lumped_value(node_index row, std::int64_t col, double v, double p,
     return v + p;
 }
 
+void lower_offdiagonal_sums(csc_ref<double> A, std::vector<double>& positive,
+                            std::vector<double>* degree) {
+    const auto n = static_cast<std::size_t>(A.n);
+    positive.assign(n, 0.0);
+    if (degree) degree->assign(n, 0.0);
+    for (node_index col = 0; col < A.n; ++col)
+        for (edge_index q = A.ptr[col]; q < A.ptr[col + 1]; ++q) {
+            const node_index row = A.idx[q];
+            if (row <= col) continue;
+            const double v = A.val[q];
+            if (v > 0.0) {
+                positive[col] += v;
+                positive[row] += v;
+            } else if (degree) {
+                (*degree)[col] -= v;
+                (*degree)[row] -= v;
+            }
+        }
+}
+
 csc_matrix<double> lump_positive_offdiagonals(csc_ref<double> A, std::int64_t& removed) {
     removed = 0;
     const std::int64_t n = A.n;
@@ -345,26 +365,23 @@ csc_matrix<double> lump_positive_offdiagonals(csc_ref<double> A, std::int64_t& r
     const node_index* inner = A.idx;
     const double* value = A.val;
 
-    // PASS 1, per column k: the positive off-diagonal mass it carries (by
-    // symmetry row k's, which a_kk absorbs) in stored order, and the entries
-    // that stay. An entry stays unless its final value is exactly zero: a
-    // positive off-diagonal is zeroed, a diagonal gains the mass, the rest
-    // keep their value. Each column's work is serial, so the split cannot
-    // change a value.
-    std::vector<double> add(static_cast<std::size_t>(n), 0.0);
+    // The positive mass each vertex absorbs, from the lower triangle only.
+    std::vector<double> add;
+    lower_offdiagonal_sums(A, add);
+
+    // PASS 1, per column k: the entries that stay. An entry stays unless its
+    // final value is exactly zero: a positive off-diagonal is zeroed, a
+    // diagonal gains the mass, the rest keep their value. Each column's work
+    // is serial, so the split cannot change a value.
     std::vector<edge_index> kept(static_cast<std::size_t>(n) + 1, 0);
     std::int64_t positives = 0;
     #pragma omp parallel reduction(+ : positives)
     {
         const auto [lo, hi] = work_balanced_range(outer, n);
         for (std::int64_t k = lo; k < hi; ++k) {
-            double p = 0.0;
-            for (edge_index q = outer[k]; q < outer[k + 1]; ++q) {
-                if (inner[q] == static_cast<node_index>(k)) continue;
-                const double v = value[q];
-                if (v > 0.0) { p += v; ++positives; }
-            }
-            add[static_cast<std::size_t>(k)] = p;
+            for (edge_index q = outer[k]; q < outer[k + 1]; ++q)
+                if (inner[q] != static_cast<node_index>(k) && value[q] > 0.0) ++positives;
+            const double p = add[static_cast<std::size_t>(k)];
             edge_index count = 0;
             bool absorbed = p == 0.0;
             for (edge_index q = outer[k]; q < outer[k + 1]; ++q) {
