@@ -205,9 +205,13 @@ template<unsigned Columns, class Value>
 void multiply(cudaStream_t stream, std::int64_t n, workspace v,
               const operator_csr& a, const Value* values, int lanes) {
     const int grid = pcg_blocks(n * lanes);
+    // FP64 operators at 32 lanes keep the grouped passes: the subtotal route
+    // reproduces that product exactly and replaces it where it applies.
     if constexpr (Columns == 32) {
-        direct_panel_product<<<grid, kBlockThreads, 0, stream>>>(n, v, a.row_ptr, a.col_idx, values, a.row_map);
-        return;
+        if (std::is_same_v<Value, float> || lanes != 32) {
+            direct_panel_product<<<grid, kBlockThreads, 0, stream>>>(n, v, a.row_ptr, a.col_idx, values, a.row_map);
+            return;
+        }
     }
     // The widest panel is multiplied in groups of kMultiplyColumns columns:
     // each pass gathers from a slice of the direction panel small enough to
