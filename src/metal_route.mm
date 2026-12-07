@@ -126,7 +126,13 @@ id<MTLComputePipelineState> make_pipeline(id<MTLDevice> device, id<MTLLibrary> l
     [values setConstantValue:&factor_fp16 type:MTLDataTypeBool atIndex:3];
     [values setConstantValue:&columns type:MTLDataTypeUInt atIndex:4];
     [values setConstantValue:&independent type:MTLDataTypeBool atIndex:5];
-    return metal::make_pipeline(device, library, name, values);
+    const std::string variant = "forward=" + std::to_string(forward) +
+                                ", operator_df=" + std::to_string(operator_df) +
+                                ", op=" + std::to_string(op) +
+                                ", factor_fp16=" + std::to_string(factor_fp16) +
+                                ", columns=" + std::to_string(columns) +
+                                ", independent=" + std::to_string(independent);
+    return metal::make_pipeline(device, library, name, values, variant);
 }
 
 pipelines make_pipelines(id<MTLDevice> device, id<MTLLibrary> library, unsigned columns) {
