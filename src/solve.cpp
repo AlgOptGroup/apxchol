@@ -1352,6 +1352,10 @@ struct solver::impl {
         if (!detail::vec::all_finite_matrix(B) || (X0 && !detail::vec::all_finite_matrix(*X0)))
             throw std::invalid_argument("apxchol: RHS and initial guess must be finite");
         std::visit([&](auto& owner) {
+            if constexpr (requires { owner.solve_all(B, X, X0, results, timings, tol, max_iter); }) {
+                owner.solve_all(B, X, X0, results, timings, tol, max_iter);
+                return;
+            }
             for_panels(B.cols(), owner.solve_widths, [&](std::int64_t first, int width) {
                 std::optional<detail::const_matrix_ref> initial;
                 if (X0) initial.emplace(X0->middle_cols(first, width));

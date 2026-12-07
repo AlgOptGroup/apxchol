@@ -1,4 +1,5 @@
 #include "cuda_buffer.cuh"
+#include "cuda_subtotal_plan.h"
 #include "apxchol/solver/pcg_cuda_kernels.h"
 #include "apxchol/solver/detail/gpu_pcg.h"
 #include "apxchol/solver/detail/cuda_error.h"
@@ -58,12 +59,10 @@ __device__ __forceinline__ double block_reduce_sum(double v, double* sh, Math ma
     return warp == 0 ? sum_lanes<32>(math, lane < kWarps ? sh[lane] : 0.0) : 0.0;
 }
 
-template<operation Op, int Lanes = 1, unsigned Columns = 1, class Value = double, unsigned Group = Columns,
-         unsigned First = 0>
-__global__ void __launch_bounds__(kBlockThreads)
-step_kernel(std::int64_t n, workspace v, const int* ptr = nullptr,
-            const int* col = nullptr, const Value* val = nullptr,
-            const int* row_map = nullptr) {
+template<operation Op, int Lanes, unsigned Columns, class Value, unsigned Group, unsigned First>
+__device__ __forceinline__ void step_body(std::int64_t n, workspace v, const int* ptr,
+            const int* col, const Value* val,
+            const int* row_map) {
     // Iterations after every column stopped run only to fill the batch;
     // finalize ignores their partials.
     if (!any_active<Columns>(v.state)) return;
@@ -80,6 +79,15 @@ step_kernel(std::int64_t n, workspace v, const int* ptr = nullptr,
             if (threadIdx.x == 0) v.partial[blockIdx.x * Columns + q] = total;
         }
     }
+}
+
+template<operation Op, int Lanes = 1, unsigned Columns = 1, class Value = double, unsigned Group = Columns,
+         unsigned First = 0>
+__global__ void __launch_bounds__(kBlockThreads)
+step_kernel(std::int64_t n, workspace v, const int* ptr = nullptr,
+            const int* col = nullptr, const Value* val = nullptr,
+            const int* row_map = nullptr) {
+    step_body<Op, Lanes, Columns, Value, Group, First>(n, v, ptr, col, val, row_map);
 }
 
 // Vector updates with one thread per panel element. The panel is interleaved
@@ -159,10 +167,52 @@ finalize_kernel(const double* part, int blocks, solve_state* state, unsigned mod
     }
 }
 
+// Width 32: each warp evaluates all 32 columns of one stored row, lane q for
+// column q, so a nonzero's 32 panel entries are one contiguous 256-byte read.
+// Partials keep the layout the alpha finalizer reads.
+template<class Value>
+__global__ void __launch_bounds__(kBlockThreads)
+direct_panel_product(std::int64_t n, workspace v, const int* ptr, const int* col,
+                     const Value* values, const int* row_map) {
+    if (!any_active<32>(v.state)) return;
+    const unsigned q = threadIdx.x % 32, warp = threadIdx.x / 32;
+    double dot = 0;
+    if (v.state[q].active) {
+        for (std::int64_t tile = blockIdx.x; tile * 16 < n; tile += gridDim.x) {
+            for (unsigned k = warp; k < 16; k += kWarps) {
+                const auto row = tile * 16 + k;
+                if (row >= n) break;
+                double sum = 0;
+                for (int e = ptr[row]; e < ptr[row + 1]; ++e)
+                    sum = __fma_rn(double(values[e]), v.p[std::int64_t(col[e]) * 32 + q], sum);
+                const auto i = std::int64_t(row_map ? row_map[row] : row) * 32 + q;
+                v.ap[i] = sum;
+                dot = __fma_rn(sum, v.p[i], dot);
+            }
+        }
+    }
+    __shared__ double partial[kWarps][32];
+    partial[warp][q] = dot;
+    __syncthreads();
+    if (warp == 0) {
+        double total = 0;
+        for (int w = 0; w < kWarps; ++w) total += partial[w][q];
+        v.partial[blockIdx.x * 32 + q] = total;
+    }
+}
+
 template<unsigned Columns, class Value>
 void multiply(cudaStream_t stream, std::int64_t n, workspace v,
               const operator_csr& a, const Value* values, int lanes) {
     const int grid = pcg_blocks(n * lanes);
+    // FP64 operators at 32 lanes keep the grouped passes: the subtotal route
+    // reproduces that product exactly and replaces it where it applies.
+    if constexpr (Columns == 32) {
+        if (std::is_same_v<Value, float> || lanes != 32) {
+            direct_panel_product<<<grid, kBlockThreads, 0, stream>>>(n, v, a.row_ptr, a.col_idx, values, a.row_map);
+            return;
+        }
+    }
     // The widest panel is multiplied in groups of kMultiplyColumns columns:
     // each pass gathers from a slice of the direction panel small enough to
     // stay in the device cache, at the cost of reading the operator once per
@@ -504,5 +554,7 @@ bool try_build_permuted_operator_csr(
     output.fp32 = fp32;
     return true;
 }
+
+#include "cuda_subtotal.inc"
 
 } // namespace apxchol::detail::cuda_pcg_kernels

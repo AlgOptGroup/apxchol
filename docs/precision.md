@@ -42,10 +42,38 @@ the current solution within the remaining iteration budget. Numerical breakdown
 does not restart. Check the returned `converged` flag. CUDA retains one extra
 FP64 RHS vector per allocated panel column for verification.
 
-CUDA adds each column's sums in a fixed order that depends on the panel width.
-A right-hand side solved alone and the same one solved in a panel both reach
-the tolerance, but the solutions can differ in the last digits and the
-iteration counts by one.
+CUDA's arithmetic depends on the panel width, selected recurrence and matrix
+multiply. Solving a right-hand side alone or in a panel checks the same
+tolerance, but solution bits and iteration counts can differ.
+
+For eligible 32-column panels, CUDA reuses sums of repeated exact −1 off-diagonal
+entries across matrix rows. Other coefficients are multiplied individually.
+It prepares an additional plan on first use and shares it
+across solver copies. Building the plan costs host work and device memory.
+Its selection depends on the operator and available device memory, so reloading
+a solver can change the addition order even at the same panel width. The final
+residual check always uses the original operator.
+
+CUDA can also start eligible 32-column SDDM solves without an initial guess
+with a flexible recurrence. It alternates the stored factor with diagonal
+and paired 2-by-2 blocks derived from the operator, retaining iteration
+history in FP32. This path requires at most 1,048,576 rows, a majority of
+exact −1 off-diagonal entries, at most one stronger negative neighbor per
+row, safe reciprocal pairs and the existing 32-lane matrix layout. First
+use may scan the operator even when it rejects the input. Solver copies
+share the resulting plan, while each call allocates its own workspace.
+
+For 707,883 rows, that workspace occupies about 2.7 GiB and the cached plan
+adds about 19 MiB, alongside the other solver storage. Admission requires
+enough free device memory to leave a 4 GiB margin. Unsupported operators
+or an optional allocation failure retain ordinary CUDA PCG.
+The workspace check runs on each call. A later call can use the recurrence
+after memory becomes available, including on another solver copy. Only
+structural operator rejection is cached permanently.
+The recurrence uses at most 15 iterations within the requested budget.
+If it reaches that limit and the original residual is still above tolerance,
+the solver continues each unfinished column with ordinary CUDA PCG within
+the remaining budget. Numerical breakdown does not restart.
 
 CPU panels add each row's terms in stored order at every width. The compiler
 may contract the multiply-adds of 2- and 4-column panels differently from
@@ -123,7 +151,13 @@ timing. A Metal solver reloaded from a [saved archive](serialization.md) is
 therefore as precise and as fast as the original and takes the same number of
 iterations, but agrees with it to FP32 rounding rather than bit for bit: about
 3e-7 relative for preconditioner applications and 5e-10 for solutions on the
-large matrices measured. CPU and CUDA reloads are bit-identical.
+large matrices measured. CPU reloads are bit-identical at the same thread count.
+CUDA reloads can change solution bits and iteration counts even at the same
+panel width. Reloading a device-built factor can change the RHS scaling
+reference from the operator's diagonal to the stored factor's diagonal.
+Available device memory can also change the selected recurrence or matrix
+multiply path.
+The original-system residual check still determines convergence.
 
 Metal factorizes [supported inputs](usage.md#native-gpu-input-and-options) on the device and prepares FP32 or scaled FP16 solve storage with compensated dropping. [The solver](usage.md#reuse-batches-and-initial-guesses) accepts vector or matrix right-hand sides, reusing its factor and workspace.
 
