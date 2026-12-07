@@ -116,7 +116,7 @@ __device__ void gks_prefix(const Record* a, std::uint32_t d, double* prefix) {
 }
 
 struct gks_prefix_order {
-    __device__ bool at_most(double value, double target) const { return value <= target; }
+    __host__ __device__ bool at_most(double value, double target) const { return value <= target; }
 };
 
 __device__ std::uint32_t gks_partner(const double* prefix, std::uint32_t i,
