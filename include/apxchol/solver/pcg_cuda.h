@@ -156,6 +156,8 @@ public:
     }
     /// Threads per row of the SpMV resolved from the average row length.
     int spmv_lanes() const { return spmv_lanes_; }
+    /// The device this copy's operator and workspace live on.
+    int device() const { return device_; }
 
     /// The memory-dependent choices of a 32-column solve.
     struct panel_path {
@@ -175,12 +177,12 @@ public:
             build_subtotals();
             path.subtotals = subtotals_ready();
         }
-        held_ = true;
         if (recurrence) {
             recurrence_ = apxchol::detail::cuda_panel::acquire(op_->pair_cache, stream_,
                 static_cast<int>(n_), op_->matrix, spmv_lanes_);
             path.recurrence = recurrence_ != nullptr;
         }
+        held_ = true;
         return path;
     }
     /// Returns to choosing per call; frees the held recurrence workspace.

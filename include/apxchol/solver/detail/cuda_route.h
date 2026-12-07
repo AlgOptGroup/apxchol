@@ -21,6 +21,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <system_error>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -246,6 +247,7 @@ private:
             copy->trsv_.reserve_panel(32);
             copy->gpcg_.reserve_panel(32);
             if (copy->gpcg_.hold_panel_path(recurrence) != path) return nullptr;
+            const cuda_device_scope device(copy->gpcg_.device(), cuda_device_scope::checked{});
             std::size_t free = 0, total = 0;
             if (cudaMemGetInfo(&free, &total) != cudaSuccess || free < total / 8) {
                 (void)cudaGetLastError();
@@ -292,8 +294,14 @@ private:
         };
         std::vector<std::thread> pool;
         pool.reserve(copies.size());
-        for (std::size_t k = 0; k < copies.size(); ++k)
-            pool.emplace_back(work, std::ref(*copies[k]), static_cast<int>(k) + 1);
+        // A thread that cannot start leaves its panels to the running workers.
+        for (std::size_t k = 0; k < copies.size(); ++k) {
+            try {
+                pool.emplace_back(work, std::ref(*copies[k]), static_cast<int>(k) + 1);
+            } catch (const std::system_error&) {
+                break;
+            }
+        }
         work(*this, 0);
         for (auto& thread : pool) thread.join();
         for (const auto& error : errors)
