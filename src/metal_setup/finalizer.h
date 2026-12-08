@@ -268,16 +268,12 @@ class Finalizer {
     id<MTLComputePipelineState> structure, scan_blocks, scan_add, operator_emit;
     std::array<id<MTLComputePipelineState>, 2> count{}, emit{};
     std::once_flag lane_plan_once;
-    id<MTLComputePipelineState> pipeline(NSString *name, unsigned lanes = 0) {
-        NSError *error = nil;
+    id<MTLComputePipelineState> pipeline(const char *name, unsigned lanes = 0) {
+        if (!lanes) return metal::make_pipeline(device, library, name);
         auto constants = [MTLFunctionConstantValues new];
-        if (lanes) [constants setConstantValue:&lanes type:MTLDataTypeUInt atIndex:2];
-        auto function = lanes ? [library newFunctionWithName:name constantValues:constants error:&error]
-                              : [library newFunctionWithName:name];
-        if (!function) throw std::runtime_error(describe(error));
-        auto result = [device newComputePipelineStateWithFunction:function error:&error];
-        if (!result) throw std::runtime_error(describe(error));
-        return result;
+        [constants setConstantValue:&lanes type:MTLDataTypeUInt atIndex:2];
+        return metal::make_pipeline(device, library, name, constants,
+                                    std::to_string(lanes) + " lanes");
     }
     id<MTLBuffer> allocate(std::size_t bytes) {
         auto result = [device newBufferWithLength:std::max(bytes, std::size_t(16))
@@ -328,7 +324,6 @@ class Finalizer {
 
   public:
     Finalizer(id<MTLDevice> dev) : device(dev) {
-        NSError *error = nil;
         library = metal::compile_library(device, finalizer_source).library;
         for (unsigned half = 0; half < 2; ++half)
             for (unsigned stage = 0; stage < 6; ++stage) {
@@ -336,22 +331,16 @@ class Finalizer {
                 auto constants = [MTLFunctionConstantValues new];
                 [constants setConstantValue:&stage type:MTLDataTypeUInt atIndex:0];
                 [constants setConstantValue:&h type:MTLDataTypeBool atIndex:1];
-                auto fn = [library newFunctionWithName:@"finalize_stage"
-                                        constantValues:constants
-                                                 error:&error];
-                if (!fn)
-                    throw std::runtime_error(describe(error));
-                final_pipes[half][stage] = [device newComputePipelineStateWithFunction:fn
-                                                                                 error:&error];
-                if (!final_pipes[half][stage])
-                    throw std::runtime_error(describe(error));
+                final_pipes[half][stage] = metal::make_pipeline(
+                    device, library, "finalize_stage", constants,
+                    "stage " + std::to_string(stage) + (h ? ", half" : ""));
             }
-        structure = pipeline(@"plan_structure");
-        count[0] = pipeline(@"plan_count", gd::lanes);
-        emit[0] = pipeline(@"plan_emit", gd::lanes);
-        scan_blocks = pipeline(@"scan_unsigned");
-        scan_add = pipeline(@"scan_unsigned_add");
-        operator_emit = pipeline(@"operator_emit");
+        structure = pipeline("plan_structure");
+        count[0] = pipeline("plan_count", gd::lanes);
+        emit[0] = pipeline("plan_emit", gd::lanes);
+        scan_blocks = pipeline("scan_unsigned");
+        scan_add = pipeline("scan_unsigned_add");
+        operator_emit = pipeline("operator_emit");
         queue = [device newCommandQueue];
         require(queue != nil, "Metal factor preparation command queue creation failed");
     }
@@ -363,8 +352,8 @@ class Finalizer {
         constexpr unsigned index = PlanLanes == 8;
         if constexpr (index) {
             std::call_once(lane_plan_once, [&] {
-                count[1] = pipeline(@"plan_count", 8);
-                emit[1] = pipeline(@"plan_emit", 8);
+                count[1] = pipeline("plan_count", 8);
+                emit[1] = pipeline("plan_emit", 8);
             });
         }
         auto blocks = allocate((m + 1) * sizeof(unsigned)),
