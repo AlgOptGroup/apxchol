@@ -36,11 +36,11 @@
  ],
  "notes": [
   "Two devices, both measured 2026-11-14 from apxchol main 7dee3a3a: cpu (apxchol and every competitor) and metal (apxchol only). The 17 matrix files have the same SHA-256 as in the 2026-11-01 campaign.",
-  "Competitors are capped at max(20 x the best complete CPU apxchol total on the same matrix on this Mac, 30 s) per solve. A run over the cap or a process killed at its deadline is exceeded_cap; times are withheld and cap_s is kept. ParAC's runner has no per-solve cap: its cell (preparation plus three runs) is killed at 4 x cap + 300 s and its median-total run is checked against the cap.",
+  "Competitors are capped at max(20 x the best complete CPU apxchol total on the same matrix on this Mac, 30 s) per solve. A run over the cap or a process killed at its deadline is exceeded_cap; times are withheld and cap_s is kept. ParAC: each driver process is killed at cap + 300 s, and a run whose setup + solve exceeds the cap is exceeded_cap.",
   "8 OpenMP threads (the 8 performance cores). macOS has no CPU pinning, so runs are unpinned. Processes ran under nice 10, one at a time, on a shared host. Accelerate uses its own thread pool, which --threads does not control. AC/AC2 and CMG are serial. The threads column records the requested count, so AC/AC2 and Accelerate rows show 8, and CMG rows show 1.",
-  "C++ series: one warmup and three retained repetitions. AC/AC2: three processes after Julia's fixed warm-up fixtures. ParAC: three runs, no warmup (runner default). CMG: one warmup and three retained processes, solutions regraded with Julia outside timing.",
+  "C++ series: one warmup and three retained repetitions. AC/AC2: three processes after Julia's fixed warm-up fixtures. ParAC: one warmup and three retained runs. CMG: one warmup and three retained processes, solutions regraded with Julia outside timing.",
   "RCHOL/pRCHOL use the portable Eigen PCG (no MKL on arm64) and the repository's macOS affinity shim, which disables their Linux-only thread pinning.",
-  "ParAC: portable CPU solve (patch 0008), ParAC's own zero-sum RHS (Euler's 'portable, own RHS' variant). The MKL and shared-RHS variants were not run (no MKL on arm64; shared RHS out of scope here).",
+  "ParAC: portable CPU solve (patch 0008) with the campaign's shared RHS, fed through patch 0008's PARAC_RHS_FILE hook and permuted into ParAC's order (Euler's 'portable, shared RHS' variant). Measured 2026-11-15 in its own run at the same revision, with caps from this campaign's CPU apxchol cells. Every returned solution is regraded with Julia outside timing. The MKL variant was not run (no MKL on arm64).",
   "Accelerate: SparseFactor Cholesky with Accelerate's default ordering (AMD) on the Dirichlet-pinned operator, SparseSolve plus refinement on the original operator; each solve counts as one iteration. A factor plus workspace above half of physical memory (16 GB) stops as oom before the numeric factorization. Accelerate's iterative CG was not added: its only built-in preconditioner is diagonal (Jacobi).",
   "Packed CMG: the private MATLAB Coder C++ port built natively on this Mac (Apple clang 17), on the shared A and b. Its driver reports adapt_s, the time of its component gauge and principal-block slice; MATLAB's one-based CSC conversion stays in setup. Canonical MATLAB CMG was not run: no MATLAB on this Mac.",
   "adapt_s is the part of setup_s that the benchmark spent adapting the input for a solver that does not accept a singular or disconnected operator as given (component discovery, Dirichlet pins, component slices). apxchol, AC/AC2, RCHOL and pRCHOL take components natively and report 0.",
@@ -67,6 +67,6 @@
  "full_extract": {
   "repository": "https://github.com/AlgOptGroup/apxchol-research",
   "path": "campaigns/mac-20261114/extract.json",
-  "sha256": "4ed5097975b44dd83bf67e2a806bfd004b873307915e6b5f1982168521f8dd12"
+  "sha256": "d6e48ee8a0867569ccc5f632b98ca9d34945b10803c492a7d83a3cb9064f348e"
  }
 }
