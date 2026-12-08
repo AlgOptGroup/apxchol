@@ -1,4 +1,5 @@
 #pragma once
+#include "apxchol/detail/gks_search.h"
 #include "apxchol/solver/detail/metal_host.h"
 #include <cstdint>
 #include <cmath>

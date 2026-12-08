@@ -25,9 +25,7 @@ APXCHOL_GPU_FUNCTION bool weight_before(Math math, Record a, Record b) {
     return a.node < b.node;
 }
 APXCHOL_GPU_FUNCTION seed_type random_bits(seed_type state) {
-    state = (state ^ (state >> 30)) * seed_type(0xBF58476D1CE4E5B9UL);
-    state = (state ^ (state >> 27)) * seed_type(0x94D049BB133111EBUL);
-    return state ^ (state >> 31);
+    return apxchol::detail::random_bits::mix(state);
 }
 
 template<class Wide> struct canonical_star { row_result result; Wide degree; };
@@ -241,6 +239,12 @@ APXCHOL_GPU_FUNCTION unsigned sample_trace_item(Math math,Output out,
     return success;
 }
 
+template<class Math> struct prefix_order {
+    Math math;
+    APXCHOL_GPU_FUNCTION bool at_most(typename Math::wide value,
+            typename Math::wide target) const { return !math.less(target, value); }
+};
+
 template<class Math,class Output,class Records,class Prefix>
 APXCHOL_GPU_FUNCTION unsigned sample_item(Math math,Output out,
         star_input<typename Math::wide> p,Records rows,Prefix prefix,
@@ -258,13 +262,8 @@ APXCHOL_GPU_FUNCTION unsigned sample_item(Math math,Output out,
     const auto suffix=math.subtract(prefix[unique-1],prefix[i]);
     const auto bits=random_bits(p.seed+seed_type(0x9E3779B97F4A7C15UL)*seed_type(i+1));
     const auto target=math.add(prefix[i],math.multiply(math.uniform(bits>>11),suffix));
-    unsigned low=i+1,high=unique;
-    while (low<high) {
-        const unsigned mid=low+(high-low)/2;
-        if (!math.less(target,prefix[mid])) low=mid+1;
-        else high=mid;
-    }
-    const unsigned partner=low<unique ? low : unique-1;
+    const unsigned partner=apxchol::detail::gks_upper_bound(
+        prefix,i+1,unique,target,prefix_order<Math>{math});
     const auto weight=math.multiply_divide(rows[i].value,suffix,degree);
     const float stored=math.to_float(weight);
     if (!math.finite(weight) || !math.finite(math.from_float(stored)) || math.less(weight,zero))

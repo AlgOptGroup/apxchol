@@ -6,6 +6,10 @@ inline const char resident_metal_source[] =
     "#define APXCHOL_GPU_UINT64 ulong\n"
     "#define APXCHOL_GPU_BUFFER(T) device T*\n"
 #define APXCHOL_GPU_CODE(...) #__VA_ARGS__
+#include "apxchol/detail/random_bits.inc"
+#include "apxchol/detail/binary_partition.inc"
+#include "apxchol/detail/gks_search.inc"
+#include "apxchol/detail/sorted_position.inc"
 #include "gks_star.inc"
 #include "apxchol/solver/detail/double_float.inc"
 #include "math.inc"
@@ -287,8 +291,7 @@ struct CscInput {
     sparse_round::compensated_math::wide canonical(unsigned col,unsigned at) const {
         const unsigned row=idx[at];
         if(triangles_identical || row>=col)return values[at];
-        unsigned first=ptr[row],last=ptr[row+1];
-        while(first<last){const unsigned mid=first+(last-first)/2;if(idx[mid]<col)first=mid+1;else last=mid;}
+        const unsigned first=apxchol::detail::lower_bound_position(idx,ptr[row],ptr[row+1],col);
         return values[first];
     }
 };

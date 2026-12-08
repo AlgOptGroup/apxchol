@@ -22,6 +22,10 @@ inline const char finalizer_source[] =
     "#define APXCHOL_GPU_CONSTANT constant\n"
 // clang-format off
 #define APXCHOL_GPU_CODE(...) #__VA_ARGS__
+#include "apxchol/detail/random_bits.inc"
+#include "apxchol/detail/binary_partition.inc"
+#include "apxchol/detail/gks_search.inc"
+#include "apxchol/detail/sorted_position.inc"
 #include "gks_star.inc"
 #include "apxchol/solver/detail/double_float.inc"
 #include "math.inc"
@@ -243,10 +247,8 @@ kernel void operator_emit(device const unsigned* ptr [[buffer(0)]],device const 
     if(row>=n)return;
     for(unsigned p=ptr[row]+lane;p<ptr[row+1];p+=width){
         const unsigned col=idx[p];unsigned canonical=p;
-        if(!triangles_identical && col<row){unsigned first=ptr[col],last=ptr[col+1];
-            while(first<last){const unsigned mid=first+(last-first)/2;if(idx[mid]<row)first=mid+1;else last=mid;}
-            canonical=first;
-        }
+        if(!triangles_identical && col<row)
+            canonical=apxchol::detail::lower_bound_position(idx,ptr[col],ptr[col+1],row);
         outidx[p]=perm[col];hi[p]=values[canonical].hi;
         if(!exact)lo[p]=values[canonical].lo;
     }
