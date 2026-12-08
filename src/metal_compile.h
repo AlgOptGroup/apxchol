@@ -40,4 +40,27 @@ inline compiled_library compile_library(id<MTLDevice> device, const char* kernel
     throw std::runtime_error("Metal kernel compilation failed: " + describe(error));
 }
 
+// Builds a compute pipeline for one kernel. Errors name the kernel and,
+// for specialized kernels, the variant, because Metal can fail without
+// an NSError.
+inline id<MTLComputePipelineState> make_pipeline(id<MTLDevice> device, id<MTLLibrary> library,
+                                                 const std::string& name,
+                                                 MTLFunctionConstantValues* constants = nil,
+                                                 const std::string& variant = {}) {
+    const std::string label = variant.empty() ? name : name + " (" + variant + ")";
+    NSString* function_name = [NSString stringWithUTF8String:name.c_str()];
+    NSError* error = nil;
+    id<MTLFunction> function = constants
+        ? [library newFunctionWithName:function_name constantValues:constants error:&error]
+        : [library newFunctionWithName:function_name];
+    if (function == nil)
+        throw std::runtime_error("Metal function " + label + ": " + describe(error));
+    error = nil;
+    id<MTLComputePipelineState> pipeline =
+        [device newComputePipelineStateWithFunction:function error:&error];
+    if (pipeline == nil)
+        throw std::runtime_error("Metal pipeline " + label + ": " + describe(error));
+    return pipeline;
+}
+
 } // namespace apxchol::detail::metal

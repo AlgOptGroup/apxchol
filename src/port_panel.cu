@@ -341,21 +341,25 @@ __global__ void pair_coeff(int n,const double* diag,const int* mate,const double
 
 } // namespace
 
-bool run(Cache& cache,cudaStream_t stream,int n,k::workspace v,const k::operator_csr& op,int lanes,
-         const std::array<double,32>& norms,unsigned zeros,int budget,void* owner,
-         Factor factor,Multiply multiply,std::array<bool,32>& exhausted) {
-    if(n<=0 || n>(1<<20) || lanes!=32 || budget<1)return false;
-    Work w{};w.n=n;w.stride=(n+255)/256*256;w.x=v.x;w.r=v.r;w.p=v.p;w.ap=v.ap;w.z=v.z;w.states=v.state;
-    const size_t history=size_t(15)*w.stride*32, partial=15*256*32, coeff=47*32;
+namespace {
+constexpr size_t kReserve=size_t(4)<<30;
+size_t history_floats(int n){return size_t(15)*((n+255)/256*256)*32;}
+size_t workspace_bytes(int n){
+    const size_t partial=15*256*32, coeff=47*32;
     const size_t doubles=partial+coeff+4*32+size_t(n)*32;
-    const size_t bytes=2*history*sizeof(float)+doubles*sizeof(double)+17*sizeof(unsigned)+sizeof(iteration_control::Control);
-    constexpr size_t reserve=size_t(4)<<30;
+    return 2*history_floats(n)*sizeof(float)+doubles*sizeof(double)+17*sizeof(unsigned)+sizeof(iteration_control::Control);
+}
+bool allocate(void** ptr,size_t count) {
+    return optional_cuda_allocation(cudaMalloc(ptr,count),"CUDA recurrence allocation");
+}
+struct Allocation {void* p=nullptr;~Allocation(){if(p)cudaFree(p);}};
+// Builds the shared pair plan on first use. False when the operator is
+// rejected or the plan does not fit.
+bool ensure_plan(Cache& cache,cudaStream_t stream,int n,const k::operator_csr& op) {
+    const size_t bytes=workspace_bytes(n);
     const size_t retained=size_t(n)*(3*sizeof(double)+sizeof(int));
     const size_t temp=size_t(n)*sizeof(double)+2*sizeof(unsigned);
-    struct Allocation {void* p=nullptr;~Allocation(){if(p)cudaFree(p);}};
-    auto allocate=[](void** ptr,size_t count) {
-        return optional_cuda_allocation(cudaMalloc(ptr,count),"CUDA recurrence allocation");
-    };
+    const size_t reserve=kReserve;
     {
         std::lock_guard<std::mutex> guard(cache.mutex);
         if(cache.rejected)return false;
@@ -379,13 +383,38 @@ bool run(Cache& cache,cudaStream_t stream,int n,k::workspace v,const k::operator
             if(status[0]||2ull*status[1]<=static_cast<unsigned>(op.nnz-n)){cache.rejected=true;return false;}
             cache.plan=std::move(next);
         }
+    }
+    return true;
+}
+} // namespace
+
+Workspace::~Workspace(){if(p)cudaFree(p);}
+
+std::unique_ptr<Workspace> acquire(Cache& cache,cudaStream_t stream,int n,const k::operator_csr& op,int lanes) {
+    if(n<=0 || n>(1<<20) || lanes!=32 || !ensure_plan(cache,stream,n,op))return nullptr;
+    const size_t bytes=workspace_bytes(n);
+    size_t free,total;check(cudaMemGetInfo(&free,&total));
+    if(free<kReserve+bytes)return nullptr;
+    auto held=std::make_unique<Workspace>();
+    if(!allocate(&held->p,bytes))return nullptr;
+    return held;
+}
+
+bool run(Cache& cache,cudaStream_t stream,int n,k::workspace v,const k::operator_csr& op,int lanes,
+         const std::array<double,32>& norms,unsigned zeros,int budget,void* owner,
+         Factor factor,Multiply multiply,std::array<bool,32>& exhausted,Workspace* held) {
+    if(budget<1)return false;
+    std::unique_ptr<Workspace> own;
+    if(!held){own=acquire(cache,stream,n,op,lanes);held=own.get();}
+    if(!held)return false;
+    Work w{};w.n=n;w.stride=(n+255)/256*256;w.x=v.x;w.r=v.r;w.p=v.p;w.ap=v.ap;w.z=v.z;w.states=v.state;
+    const size_t history=history_floats(n), partial=15*256*32, coeff=47*32;
+    {
+        std::lock_guard<std::mutex> guard(cache.mutex);
         w.diagonal=cache.plan->diag;w.mate=cache.plan->mate;
         w.inv=cache.plan->inv;w.cross=cache.plan->cross;
     }
-    size_t free,total;check(cudaMemGetInfo(&free,&total));
-    if(free<reserve+bytes)return false;
-    Allocation a;if(!allocate(&a.p,bytes))return false;
-    auto* d=static_cast<double*>(a.p);
+    auto* d=static_cast<double*>(held->p);
     w.partial=d;d+=partial;w.beta=d;d+=coeff;w.bnorm=d;d+=32;w.rr=d;d+=32;
     w.norm=d;d+=32;w.alpha=d;d+=32;w.z=d;d+=size_t(n)*32;
     w.ph=reinterpret_cast<float*>(d);w.ah=w.ph+history;

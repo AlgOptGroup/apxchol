@@ -35,7 +35,6 @@ class Engine {
 
   public:
     Engine(id<MTLDevice> dev) : device(dev) {
-        NSError *error = nil;
         require(device != nil, "No Metal device for factorization");
         const std::string source = std::string(resident_metal_source) + resident_metal_source_rest;
         auto library = metal::compile_library(device, source.c_str()).library;
@@ -43,15 +42,8 @@ class Engine {
             auto values = [MTLFunctionConstantValues new];
             [values setConstantValue:&stage type:MTLDataTypeUInt atIndex:0];
             [values setConstantValue:&scalar type:MTLDataTypeBool atIndex:1];
-            auto fn = [library newFunctionWithName:@"setup_stage"
-                                    constantValues:values
-                                             error:&error];
-            if (!fn)
-                throw std::runtime_error(describe(error));
-            auto pipe = [device newComputePipelineStateWithFunction:fn error:&error];
-            if (!pipe)
-                throw std::runtime_error(describe(error));
-            return pipe;
+            return metal::make_pipeline(device, library, "setup_stage", values,
+                                        "stage " + std::to_string(stage) + (scalar ? ", scalar" : ""));
         };
         pipelines = [NSMutableArray new];
         for (unsigned stage = 0; stage < 19; ++stage)
@@ -59,12 +51,8 @@ class Engine {
         scalar_pipelines = [pipelines mutableCopy];
         for (unsigned stage : {stage_decide, stage_commit, stage_count_stars, stage_emit_stars})
             scalar_pipelines[stage] = make_setup_pipeline(stage, true);
-        for (NSString *name in @[ @"scan_blocks", @"scan_add", @"import_count", @"import_emit", @"factor_tail", @"factor_exact_tail" ]) {
-            auto pipe =
-                [device newComputePipelineStateWithFunction:[library newFunctionWithName:name]
-                                                      error:&error];
-            if (!pipe)
-                throw std::runtime_error(describe(error));
+        for (const char *name : {"scan_blocks", "scan_add", "import_count", "import_emit", "factor_tail", "factor_exact_tail"}) {
+            auto pipe = metal::make_pipeline(device, library, name);
             require(pipe.maxTotalThreadsPerThreadgroup >= 256, "Metal setup requires 256-thread workgroups");
             [pipelines addObject:pipe];
         }

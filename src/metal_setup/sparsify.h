@@ -6,13 +6,12 @@ namespace apxchol::detail::metal_setup {
 inline NSMutableArray* sparse_pipelines(id<MTLDevice> device, id<MTLLibrary> library) {
     auto pipelines = [NSMutableArray new];
     for (unsigned phase = 0; phase < resident_setup::sparse_stage_count; ++phase) {
-        NSError* error = nil;
         auto constants = [MTLFunctionConstantValues new];
         [constants setConstantValue:&phase type:MTLDataTypeUInt atIndex:0];
-        auto function = [library newFunctionWithName:@"sparsify_stage" constantValues:constants error:&error];
-        auto pipeline = function ? [device newComputePipelineStateWithFunction:function error:&error] : nil;
-        if (!pipeline || pipeline.maxTotalThreadsPerThreadgroup < 256)
-            throw std::runtime_error("Metal sparsification pipeline: " + metal::describe(error));
+        auto pipeline = metal::make_pipeline(device, library, "sparsify_stage", constants,
+                                             "stage " + std::to_string(phase));
+        if (pipeline.maxTotalThreadsPerThreadgroup < 256)
+            throw std::runtime_error("Metal sparsification requires 256-thread workgroups");
         [pipelines addObject:pipeline];
     }
     return pipelines;

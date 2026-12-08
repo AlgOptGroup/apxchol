@@ -10,12 +10,18 @@
 #include "apxchol/solver/detail/device_memory_error.h"
 #include "apxchol/solver/detail/gpu_diagnostics.h"
 #include "apxchol/solver/detail/pcg_reduction.h"
+#include <algorithm>
 #include <array>
+#include <atomic>
+#include <exception>
+#include <thread>
+#include <omp.h>
 #include <chrono>
 #include <cstdio>
 #include <memory>
 #include <optional>
 #include <span>
+#include <system_error>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -126,6 +132,48 @@ public:
         for (auto& result : results) result.backend = solve_backend::gpu;
     }
 
+    /// Solves every column of B into X. A call with two or more full 32-column
+    /// panels keeps up to kMaxConcurrentPanels of them in flight, each on a copy
+    /// of this route with its own stream and workspace. The 32-column path is
+    /// fixed for the whole call before any panel starts, and a copy is used only
+    /// if it holds the same path, so results do not depend on how many panels
+    /// run at once. Narrower panels for the remaining columns follow on this route.
+    void solve_all(const_matrix_ref B, matrix_ref X, const const_matrix_ref* X0,
+                   std::span<solve_result> results, checkpoint* timings,
+                   double tol, int max_iter) {
+        std::int64_t first = 0;
+        const std::int64_t panels = B.cols() / 32;
+        if (panels >= 1 && fitting_width(32) == 32) {
+            // #177's first iterations apply to SDDM solves without an initial guess.
+            const auto path = gpcg_.hold_panel_path(F_->sddm && !X0 && max_iter > 0);
+            const struct release {
+                cuda_pcg& pcg;
+                ~release() { pcg.release_panel_path(); }
+            } held{gpcg_};
+            std::vector<std::unique_ptr<cuda_route>> copies;
+            const auto wanted = std::min<std::int64_t>(panels, kMaxConcurrentPanels);
+            while (std::int64_t(copies.size()) + 1 < wanted) {
+                auto copy = copy_with_path(path, F_->sddm && !X0 && max_iter > 0);
+                if (!copy) break;
+                copies.push_back(std::move(copy));
+            }
+            if (timings) { timings->descend("pcg"); timings->tick(); }
+            run_panels(copies, B, X, X0, results, tol, max_iter, panels);
+            if (timings) { (*timings)("gpu_pcg_loop"); timings->ascend(); }
+            first = panels * 32;
+        }
+        while (first < B.cols()) {
+            const int width = *std::find_if(solve_widths.begin(), solve_widths.end(),
+                [&](int w) { return w <= B.cols() - first; });
+            std::optional<const_matrix_ref> initial;
+            if (X0) initial.emplace(X0->middle_cols(first, width));
+            solve_columns(B.middle_cols(first, width), X.middle_cols(first, width),
+                          initial ? &*initial : nullptr, results.subspan(first, width),
+                          timings, tol, max_iter);
+            first += width;
+        }
+    }
+
     /// z = M^{-1} r for one column, through host-side permutation and centering:
     /// Laplacian center → P → L^{-1} → L^{-T} → P^{-1} → center; SDDM skips centering.
     void apply_columns(const_matrix_ref R, matrix_ref Z) {
@@ -188,6 +236,78 @@ public:
     csc_matrix<double> original_operator() const;
 
 private:
+    // Most 32-column panels kept in flight by one solve_all call.
+    static constexpr std::int64_t kMaxConcurrentPanels = 4;
+
+    // A copy that holds a 32-column workspace and the same path, leaving an
+    // eighth of the device free; null when it does not fit.
+    std::unique_ptr<cuda_route> copy_with_path(const cuda_pcg::panel_path& path, bool recurrence) {
+        try {
+            auto copy = std::make_unique<cuda_route>(*this);
+            copy->trsv_.reserve_panel(32);
+            copy->gpcg_.reserve_panel(32);
+            if (copy->gpcg_.hold_panel_path(recurrence) != path) return nullptr;
+            const cuda_device_scope device(copy->gpcg_.device(), cuda_device_scope::checked{});
+            std::size_t free = 0, total = 0;
+            if (cudaMemGetInfo(&free, &total) != cudaSuccess || free < total / 8) {
+                (void)cudaGetLastError();
+                return nullptr;
+            }
+            return copy;
+        } catch (const device_memory_error&) {
+            (void)cudaGetLastError();
+        } catch (const std::overflow_error&) {
+        }
+        return nullptr;
+    }
+
+    // Workers take full panels in order from a shared counter. The first
+    // error stops the others from taking more and is rethrown here.
+    void run_panels(std::vector<std::unique_ptr<cuda_route>>& copies,
+                    const_matrix_ref B, matrix_ref X, const const_matrix_ref* X0,
+                    std::span<solve_result> results, double tol, int max_iter,
+                    std::int64_t panels) {
+        const int workers = static_cast<int>(copies.size()) + 1;
+        const int threads = std::max(1, omp_get_max_threads() / workers);
+        std::atomic<std::int64_t> next{0};
+        std::atomic<bool> failed{false};
+        std::vector<std::exception_ptr> errors(workers);
+        const auto work = [&](cuda_route& route, int worker) {
+            const int previous = omp_get_max_threads();
+            omp_set_num_threads(threads);
+            try {
+                while (!failed.load()) {
+                    const std::int64_t panel = next.fetch_add(1);
+                    if (panel >= panels) break;
+                    const std::int64_t first = panel * 32;
+                    std::optional<const_matrix_ref> initial;
+                    if (X0) initial.emplace(X0->middle_cols(first, 32));
+                    route.solve_columns(B.middle_cols(first, 32), X.middle_cols(first, 32),
+                                        initial ? &*initial : nullptr,
+                                        results.subspan(first, 32), nullptr, tol, max_iter);
+                }
+            } catch (...) {
+                errors[worker] = std::current_exception();
+                failed = true;
+            }
+            omp_set_num_threads(previous);
+        };
+        std::vector<std::thread> pool;
+        pool.reserve(copies.size());
+        // A thread that cannot start leaves its panels to the running workers.
+        for (std::size_t k = 0; k < copies.size(); ++k) {
+            try {
+                pool.emplace_back(work, std::ref(*copies[k]), static_cast<int>(k) + 1);
+            } catch (const std::system_error&) {
+                break;
+            }
+        }
+        work(*this, 0);
+        for (auto& thread : pool) thread.join();
+        for (const auto& error : errors)
+            if (error) std::rethrow_exception(error);
+    }
+
     // Reserves device workspace for the widest panel, halving from columns,
     // that the device can hold and the packed 32-bit indices can address,
     // before any solving starts. Both reservations keep the previous
