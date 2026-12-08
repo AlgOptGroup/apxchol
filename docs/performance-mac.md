@@ -39,9 +39,9 @@ refinement on the original system; it reports one iteration per solve. Its
 `oom` cells were stopped before factorization, when the predicted factor did
 not fit in half of the memory. RCHOL and pRCHOL use a portable PCG and run
 without thread pinning. ParAC uses its portable CPU solve with the shared
-right-hand side. On kron_g500-logn16 and as-Skitter it splits the graph into
-components, which cannot take the shared right-hand side, so those cells show
-`fail`. CMG is the serial native port; MATLAB is not available here.
+right-hand side. On kron_g500-logn16 and as-Skitter it solves one component
+of the graph, and a single component cannot take the shared right-hand side,
+so those cells show `fail`. CMG is the serial native port; MATLAB is not available here.
 ```
 
 ![Apple M1 Max CPU: every variant on every matrix](performance/mac-cpu-variants.svg)
