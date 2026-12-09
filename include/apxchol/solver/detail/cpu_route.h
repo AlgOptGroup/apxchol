@@ -41,6 +41,14 @@ public:
     void solve_columns(const_matrix_ref B, matrix_ref X, const const_matrix_ref* X0,
                        std::span<solve_result> results, checkpoint* timings,
                        double tol, int max_iter) const;
+    /// Solves every column of B into X. With at least two 8-column panels and
+    /// two threads, the 8-column panels run at once on copies of this route,
+    /// one worker per panel up to the caller's OpenMP thread count, and the
+    /// workers share that count. Each copy holds its own panel workspace for
+    /// the call. Remaining columns follow on this route in narrower panels.
+    void solve_all(const_matrix_ref B, matrix_ref X, const const_matrix_ref* X0,
+                   std::span<solve_result> results, checkpoint* timings,
+                   double tol, int max_iter) const;
     /// Z = M^{-1} R for a panel of one of apply_widths.
     void apply_columns(const_matrix_ref R, matrix_ref Z) const;
 

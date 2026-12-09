@@ -15,15 +15,19 @@
 #include "host_spmv.h"
 #include "solver_archive_internal.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <variant>
 #include <omp.h>
 #if defined(APXCHOL_USE_METAL)
@@ -1048,6 +1052,72 @@ void detail::cpu_route::solve_columns(const_matrix_ref B, matrix_ref X,
         case 4: return run.template operator()<4>();
         case 2: return run.template operator()<2>();
         default: return run.template operator()<1>();
+    }
+}
+
+void detail::cpu_route::solve_all(const_matrix_ref B, matrix_ref X, const const_matrix_ref* X0,
+                                  std::span<solve_result> results, checkpoint* timings,
+                                  double tol, int max_iter) const {
+    const auto solve_range = [&](const cpu_route& route, std::int64_t first, int width,
+                                 checkpoint* cp) {
+        std::optional<const_matrix_ref> initial;
+        if (X0) initial.emplace(X0->middle_cols(first, width));
+        route.solve_columns(B.middle_cols(first, width), X.middle_cols(first, width),
+                            initial ? &*initial : nullptr, results.subspan(first, width),
+                            cp, tol, max_iter);
+    };
+    constexpr int wide = solve_widths.front();
+    const std::int64_t panels = B.cols() / wide;
+    const int budget = omp_get_max_threads();
+    const int workers = static_cast<int>(std::min<std::int64_t>(panels, budget));
+    std::int64_t first = 0;
+    if (workers > 1) {
+        // One thread per worker once the panels outnumber the threads.
+        const int threads = budget / workers;
+        std::atomic<std::int64_t> next{0};
+        std::atomic<bool> failed{false};
+        std::vector<std::exception_ptr> errors(static_cast<std::size_t>(workers));
+        const auto work = [&](const cpu_route* own, int worker) {
+            const int previous = omp_get_max_threads();
+            omp_set_num_threads(threads);
+            try {
+                // A copy allocates its workspace on the thread that uses it.
+                std::optional<cpu_route> copy;
+                const cpu_route& route = own ? *own : copy.emplace(*this);
+                while (!failed.load()) {
+                    const std::int64_t panel = next.fetch_add(1);
+                    if (panel >= panels) break;
+                    solve_range(route, panel * wide, wide, nullptr);
+                }
+            } catch (...) {
+                errors[static_cast<std::size_t>(worker)] = std::current_exception();
+                failed = true;
+            }
+            omp_set_num_threads(previous);
+        };
+        if (timings) { timings->descend("pcg"); timings->tick(); }
+        std::vector<std::thread> pool;
+        pool.reserve(static_cast<std::size_t>(workers) - 1);
+        // A thread that cannot start leaves its panels to the running workers.
+        for (int worker = 1; worker < workers; ++worker) {
+            try {
+                pool.emplace_back(work, nullptr, worker);
+            } catch (const std::system_error&) {
+                break;
+            }
+        }
+        work(this, 0);
+        for (auto& thread : pool) thread.join();
+        for (const auto& error : errors)
+            if (error) std::rethrow_exception(error);
+        if (timings) { (*timings)("cpu_panels"); timings->ascend(); }
+        first = panels * wide;
+    }
+    while (first < B.cols()) {
+        const int width = *std::find_if(solve_widths.begin(), solve_widths.end(),
+                                        [&](int w) { return w <= B.cols() - first; });
+        solve_range(*this, first, width, timings);
+        first += width;
     }
 }
 

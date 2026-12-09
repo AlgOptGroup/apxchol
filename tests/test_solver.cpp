@@ -1742,6 +1742,64 @@ TEST(Solver, CpuMatrixRhsUsesIndependentStopsAndOneTimingTree) {
     }
 }
 
+TEST(Solver, CpuConcurrentPanelsMatchPanelsSolvedWithAWorkersThreads) {
+    std::vector<test::triplet> ring;
+    constexpr int n = 9216;
+    for (int i = 0; i < n; ++i) {
+        ring.push_back({i, i, 4.0});
+        for (const int offset : {1, 96}) {
+            const int j = (i + offset) % n;
+            ring.push_back({i, j, -1.0});
+            ring.push_back({j, i, -1.0});
+        }
+    }
+    const Sparse laplacian = test::from_triplets(n, n, ring);
+    const Sparse sddm = operator_matrix(9217);
+    for (const Sparse* matrix : {&sddm, &laplacian}) {
+        const int rows = static_cast<int>(matrix->rows);
+        constexpr int width = 4 * 8 + 5;
+        Dense rhs(rows, width), guess(rows, width);
+        for (int q = 0; q < width; ++q) {
+            Dense exact(rows, 1);
+            for (int i = 0; i < rows; ++i) exact(i, 0) = std::sin((i + 1) * (q + 1) * 0.11) + 0.1 * q;
+            if (matrix == &laplacian) subtract_mean(exact.col(0));
+            set_col(rhs, q, test::multiply(*matrix, exact.col(0)));
+            set_col(guess, q, affine(0.5, exact.col(0), 0.0));
+        }
+        apxchol::solver owner(test::csc(*matrix), cpu_options());
+        // Four 8-column panels: four workers of one thread, four of two, and
+        // three threads on three workers of one thread.
+        for (const int budget : {4, 8, 3}) {
+            const int each = budget / std::min(4, budget);
+            for (const bool warm : {false, true}) {
+                SCOPED_TRACE(::testing::Message() << rows << ' ' << budget << ' ' << warm);
+                Dense together(rows, width);
+                const auto all = [&] {
+                    const scoped_omp_threads threads(budget);
+                    return owner.solve(std::as_const(rhs).view(), together.view(), 1e-10, 400,
+                                       warm ? std::as_const(guess).view() : apxchol::const_matrix_view{});
+                }();
+                for (int first = 0; first < width; first += 8) {
+                    const int count = std::min(8, width - first);
+                    // The five columns after the panels run on the caller's threads.
+                    const scoped_omp_threads threads(count == 8 ? each : budget);
+                    const apxchol::const_matrix_view b{rhs.data.data() + std::size_t(first) * rows, rows, count, rows};
+                    const apxchol::const_matrix_view x0{guess.data.data() + std::size_t(first) * rows, rows, count, rows};
+                    Dense alone(rows, count);
+                    const auto part = owner.solve(b, alone.view(), 1e-10, 400,
+                                                  warm ? x0 : apxchol::const_matrix_view{});
+                    for (int q = 0; q < count; ++q) {
+                        SCOPED_TRACE(first + q);
+                        EXPECT_EQ(part.columns[q].iterations, all.columns[first + q].iterations);
+                        EXPECT_TRUE(all.columns[first + q].converged);
+                        EXPECT_TRUE(std::ranges::equal(alone.col(q), together.col(first + q)));
+                    }
+                }
+            }
+        }
+    }
+}
+
 TEST(Solver, CpuMatrixRhsRejectsAliasingAndAcceptsEmptyBatches) {
     const scoped_omp_threads threads(1);
     const Sparse matrix = operator_matrix();
