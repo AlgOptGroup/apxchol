@@ -74,6 +74,19 @@ template <class Value, unsigned Columns = 1, unsigned RhsLanes = 1> struct dataf
         return cuda::atomic_ref<unsigned, cuda::thread_scope_device>(tags[row * Columns + q]).load(
             cuda::memory_order_relaxed);
     }
+    // Tags of `count` adjacent columns of one row. Groups of four go in one vector load; the
+    // relaxed device-scope load is the one load() performs.
+    __device__ __forceinline__ void load_columns(unsigned row, unsigned first, unsigned *out, unsigned count) const {
+        const unsigned *base = tags + std::size_t(row) * Columns + first;
+        if (count % 4 == 0) {
+            _Pragma("unroll")
+            for (unsigned i = 0; i < count; i += 4)
+                asm volatile("ld.relaxed.gpu.v4.u32 {%0,%1,%2,%3}, [%4];"
+                             : "=r"(out[i]), "=r"(out[i + 1]), "=r"(out[i + 2]), "=r"(out[i + 3])
+                             : "l"(base + i) : "memory");
+        } else
+            for (unsigned i = 0; i < count; ++i) out[i] = load(row, first + i);
+    }
     __device__ float as_float(unsigned x) const { return __uint_as_float(x); }
     __device__ void reset(unsigned row, unsigned q) const { tags[row * Columns + q] = 0x7f800001u; }
     __device__ void prepare(unsigned row, unsigned q, float &b, float &d) const {

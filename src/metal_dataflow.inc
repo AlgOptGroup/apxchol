@@ -28,6 +28,9 @@ template<unsigned Columns = 1> struct dataflow_memory {
     bool any(bool x) const { return simd_any(x); }
     float shuffle(float x, uint o) const { return simd_shuffle_xor(x, o); }
     uint load(uint row, uint q) const { return atomic_load_explicit(tags + row * Columns + q, memory_order_relaxed); }
+    void load_columns(uint row, uint first, thread uint* out, uint count) const {
+        for (uint i = 0; i < count; ++i) out[i] = load(row, first + i);
+    }
     float as_float(uint x) const { return as_type<float>(x); }
     void reset(uint row, uint q) const { atomic_store_explicit(tags + row * Columns + q, 0x7f800001u, memory_order_relaxed); }
     void prepare(uint row, uint q, thread float& rhs, thread float& diagonal) const {
