@@ -12,6 +12,7 @@ target_include_directories(gtest SYSTEM PRIVATE
         "${googletest_SOURCE_DIR}/googletest/include")
 
 add_executable(unit_tests
+        test_gpu_gks_search.cpp
         test_core.cpp
         test_checkpoint.cpp
         test_residual_normalization.cpp
@@ -29,6 +30,7 @@ add_executable(unit_tests
         test_gpu_operator_csr.cpp
         test_cuda_subtotal.cpp
         test_gpu_pcg.cpp
+        test_gpu_random.cpp
         test_sptrsv_memory.cpp
         test_sptrsv_levelset.cpp
         test_sptrsv_kernels.cpp

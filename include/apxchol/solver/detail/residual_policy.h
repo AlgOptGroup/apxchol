@@ -1,4 +1,5 @@
 #pragma once
+#include "apxchol/detail/random_bits.h"
 #include <algorithm>
 #include <cstddef>
 #include <limits>

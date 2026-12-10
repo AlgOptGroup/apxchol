@@ -5,6 +5,7 @@
 /// Wide offsets support factors and pools exceeding 2^32-1 stored entries
 /// without doubling their vertex-index arrays.
 
+#include "apxchol/detail/random_bits.h"
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -43,9 +44,7 @@ struct directed_pool_edge {
 /// splitmix64 output finalizer (Steele, Lea & Flood 2014), shared by the
 /// counter-based random streams and the entry/pair hashes.
 inline constexpr std::uint64_t splitmix64_mix(std::uint64_t z) noexcept {
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-    return z ^ (z >> 31);
+    return random_bits::mix(z);
 }
 
 } // namespace detail

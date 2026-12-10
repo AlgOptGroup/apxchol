@@ -115,16 +115,14 @@ __device__ void gks_prefix(const Record* a, std::uint32_t d, double* prefix) {
         prefix[i] = prefix[i - 1] + a[i].value;
 }
 
+struct gks_prefix_order {
+    __host__ __device__ bool at_most(double value, double target) const { return value <= target; }
+};
+
 __device__ std::uint32_t gks_partner(const double* prefix, std::uint32_t i,
         std::uint32_t end, double suffix, unsigned long long& state) {
     const double target = prefix[i] + next_unit(state) * suffix;
-    std::uint32_t lo = i + 1, hi = end;
-    while (lo < hi) {
-        const auto mid = lo + (hi - lo) / 2;
-        if (prefix[mid] <= target) lo = mid + 1;
-        else hi = mid;
-    }
-    return lo < end ? lo : end - 1;
+    return apxchol::detail::gks_upper_bound(prefix, i + 1, end, target, gks_prefix_order{});
 }
 
 __device__ void sample_gks_row(const work_record* a, std::uint32_t d,

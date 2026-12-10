@@ -1,4 +1,5 @@
 #include "cuda_buffer.cuh"
+#include "apxchol/detail/gks_search.h"
 #include "cuda_digest.cuh"
 #include "cuda_small_scan.cuh"
 #include "apxchol/csc_work.h"
@@ -420,10 +421,7 @@ __device__ unsigned long long stored_weight_bits(double value) {
 }
 
 __device__ unsigned long long next_random(unsigned long long& state) {
-    unsigned long long z = (state += 0x9E3779B97F4A7C15ULL);
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-    return z ^ (z >> 31);
+    return random_bits::mix(state += 0x9E3779B97F4A7C15ULL);
 }
 
 __device__ double next_unit(unsigned long long& state) {

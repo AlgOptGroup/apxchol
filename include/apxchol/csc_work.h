@@ -6,6 +6,7 @@
 /// (src/solve.cpp). Not part of the public API.
 
 #include "apxchol/types.h"
+#include "apxchol/detail/sorted_position.h"
 #include <bit>
 #include <cstdint>
 #include <utility>
@@ -24,12 +25,7 @@ __host__ __device__
 inline auto canonical_lower_value(const int* ptr, const int* idx, Values values,
                                   int col, int row, int p, bool& paired) {
     if (row >= col) return values[p];
-    int lo = ptr[row], hi = ptr[row + 1];
-    while (lo < hi) {
-        const int mid = lo + (hi - lo) / 2;
-        if (idx[mid] < col) lo = mid + 1;
-        else hi = mid;
-    }
+    const int lo = lower_bound_position(idx, ptr[row], ptr[row + 1], col);
     if (lo == ptr[row + 1] || idx[lo] != col) {
         paired = false;
         return values[p];
@@ -43,14 +39,9 @@ inline auto canonical_lower_value(const edge_index* ptr, const node_index* idx, 
                                   std::int64_t col, std::int64_t row, std::int64_t p,
                                   bool& paired) {
     if (row >= col) return values[p];
-    std::int64_t lo = static_cast<std::int64_t>(ptr[row]);
-    std::int64_t hi = static_cast<std::int64_t>(ptr[row + 1]);
-    const std::int64_t end = hi;
-    while (lo < hi) {
-        const std::int64_t mid = lo + (hi - lo) / 2;
-        if (static_cast<std::int64_t>(idx[mid]) < col) lo = mid + 1;
-        else hi = mid;
-    }
+    const std::int64_t end = static_cast<std::int64_t>(ptr[row + 1]);
+    const std::int64_t lo = lower_bound_position(idx,
+        static_cast<std::int64_t>(ptr[row]), end, col);
     if (lo == end || static_cast<std::int64_t>(idx[lo]) != col) {
         paired = false;
         return values[p];
