@@ -401,7 +401,8 @@ struct add_plan_counts {
 template <bool Emit, unsigned PlanLanes = 32>
 __global__ void pack_chunks(unsigned m, bool reverse, const int *ptr, unsigned split_min, unsigned chunks,
                             plan_counts *counts, const plan_counts *prefix, unsigned *words,
-                            gpu_dataflow::segment *segments, unsigned q_begin, unsigned q_end) {
+                            gpu_dataflow::segment *segments, unsigned q_begin, unsigned q_end,
+                            unsigned piece_lanes) {
     const unsigned chunk = blockIdx.x * blockDim.x + threadIdx.x;
     if (chunk > chunks || (Emit && chunk == chunks))
         return;
@@ -409,7 +410,8 @@ __global__ void pack_chunks(unsigned m, bool reverse, const int *ptr, unsigned s
     const unsigned first = min(q_end, max(q_begin, chunk * kPlanChunk));
     const unsigned last = max(first, min(q_end, chunk * kPlanChunk + kPlanChunk));
     const auto c = gpu_dataflow::pack_rows<Emit, PlanLanes>(ptr, {m, reverse}, first, last, split_min,
-                                                 Emit ? prefix[chunk] : plan_counts{}, words, segments);
+                                                 Emit ? prefix[chunk] : plan_counts{}, words, segments,
+                                                 piece_lanes);
     if constexpr (!Emit)
         counts[chunk] = c;
 }
@@ -455,26 +457,37 @@ dataflow_device_plan build_dataflow_device_plan(int m, bool reverse, int nnz, co
     const int chunks = m / kPlanChunk + (m % kPlanChunk != 0);
     counts_by_chunk.allocate(2 * static_cast<std::size_t>(chunks + 1), "allocate tile counts and prefixes");
     plan_counts *prefix = counts_by_chunk.get() + chunks + 1;
+    plan_counts counts{};
+    unsigned piece_lanes = plan_lanes;
     auto count = [&]<unsigned Lanes>() {
         pack_chunks<false, Lanes><<<(chunks + 128) / 128, 128>>>(m, reverse, rowptr, split_min, chunks,
                                                              counts_by_chunk.get(), nullptr, nullptr, nullptr,
-                                                             q_begin, q_end);
+                                                             q_begin, q_end, piece_lanes);
+        dataflow_check(cudaGetLastError(), "tile count launch");
+        std::size_t scratch_bytes = 0;
+        dataflow_check(cub::DeviceScan::ExclusiveScan(nullptr, scratch_bytes, counts_by_chunk.get(), prefix,
+                                                      add_plan_counts{}, plan_counts{}, chunks + 1),
+                       "tile scan size");
+        if (!scratch.get()) scratch.allocate(scratch_bytes, "allocate tile scan scratch");
+        dataflow_check(cub::DeviceScan::ExclusiveScan(scratch.get(), scratch_bytes, counts_by_chunk.get(), prefix,
+                                                      add_plan_counts{}, plan_counts{}, chunks + 1),
+                       "tile prefix scan");
+        dataflow_check(cudaMemcpy(&counts, prefix + chunks, sizeof(counts), cudaMemcpyDeviceToHost),
+                       "download final counts");
     };
-    if (plan_lanes == 4) count.template operator()<4>();
-    else if (plan_lanes == 8) count.template operator()<8>();
+    if (plan_lanes == 4) {
+        count.template operator()<4>();
+        // A four-lane plan cuts long rows into pieces half as long as an
+        // eight-lane plan. When those would need more partials than the
+        // factor has rows, the panel workspace is mostly partials: use the
+        // eight-lane pieces, which cost a second pass per piece.
+        if (counts.slots > static_cast<unsigned long long>(m)) {
+            piece_lanes = 8;
+            count.template operator()<4>();
+            result.host_download_bytes += sizeof(counts);
+        }
+    } else if (plan_lanes == 8) count.template operator()<8>();
     else count.template operator()<32>();
-    dataflow_check(cudaGetLastError(), "tile count launch");
-    std::size_t scratch_bytes = 0;
-    dataflow_check(cub::DeviceScan::ExclusiveScan(nullptr, scratch_bytes, counts_by_chunk.get(), prefix,
-                                                  add_plan_counts{}, plan_counts{}, chunks + 1),
-                   "tile scan size");
-    scratch.allocate(scratch_bytes, "allocate tile scan scratch");
-    dataflow_check(cub::DeviceScan::ExclusiveScan(scratch.get(), scratch_bytes, counts_by_chunk.get(), prefix,
-                                                  add_plan_counts{}, plan_counts{}, chunks + 1),
-                   "tile prefix scan");
-    plan_counts counts{};
-    dataflow_check(cudaMemcpy(&counts, prefix + chunks, sizeof(counts), cudaMemcpyDeviceToHost),
-                   "download final counts");
     result.host_download_bytes += sizeof(counts);
     if (counts.words > UINT_MAX || counts.segments >= gpu_dataflow::special_bit ||
         counts.slots + static_cast<unsigned long long>(m) >= gpu_dataflow::special_bit)
@@ -488,7 +501,8 @@ dataflow_device_plan build_dataflow_device_plan(int m, bool reverse, int nnz, co
     segments.allocate(counts.segments, "allocate segments");
     auto emit = [&]<unsigned Lanes>() {
         pack_chunks<true, Lanes><<<(chunks + 127) / 128, 128>>>(m, reverse, rowptr, split_min, chunks, nullptr,
-                                                            prefix, words.get(), segments.get(), q_begin, q_end);
+                                                            prefix, words.get(), segments.get(), q_begin, q_end,
+                                                            piece_lanes);
     };
     if (plan_lanes == 4) emit.template operator()<4>();
     else if (plan_lanes == 8) emit.template operator()<8>();
