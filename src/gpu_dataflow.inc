@@ -33,11 +33,12 @@ APXCHOL_GPU_FUNCTION void dataflow_run(Memory m, unsigned lane, bool completed_r
     static_assert(RhsLanes && RhsLanes <= 32 && !(RhsLanes & (RhsLanes - 1)));
     static_assert(Columns % RhsLanes == 0);
     constexpr unsigned SparseLanes = 32 / RhsLanes, LocalColumns = Columns / RhsLanes;
-    const unsigned sparse_lane = lane / RhsLanes, first_column = lane % RhsLanes;
+    // A thread owns LocalColumns adjacent columns, so one row's tags for them are contiguous.
+    const unsigned sparse_lane = lane / RhsLanes, first_column = (lane % RhsLanes) * LocalColumns;
     using Value = typename Memory::stored_value;
     bool enabled[LocalColumns], active = false;
     for (unsigned q = 0; q < LocalColumns; ++q)
-        active |= enabled[q] = m.enabled(first_column + q * RhsLanes);
+        active |= enabled[q] = m.enabled(first_column + q);
     if (RhsLanes == 1) {
         if (!active) return;
     } else if (!m.any(active)) return;
@@ -62,7 +63,7 @@ APXCHOL_GPU_FUNCTION void dataflow_run(Memory m, unsigned lane, bool completed_r
         float rhs[LocalColumns]{}, diagonal[LocalColumns]{}, sum[LocalColumns]{};
         if (have && t.kind != 1)
             for (unsigned q = 0; q < LocalColumns; ++q)
-                if (enabled[q]) m.prepare(t.row, first_column + q * RhsLanes, rhs[q], diagonal[q]);
+                if (enabled[q]) m.prepare(t.row, first_column + q, rhs[q], diagonal[q]);
         bool reload = have;
         unsigned pending[LocalColumns]{};
         unsigned cols[8];
@@ -79,7 +80,7 @@ APXCHOL_GPU_FUNCTION void dataflow_run(Memory m, unsigned lane, bool completed_r
                     vals[k] = ok ? (t.kind == 2 ? Value(1.0f) : m.value(pos, t.row, cols[k])) : Value(0.0f);
                     for (unsigned q = 0; q < LocalColumns; ++q)
                         values[q][k] = completed && ok && enabled[q]
-                            ? m.as_float(m.load(cols[k], first_column + q * RhsLanes)) : 0;
+                            ? m.as_float(m.load(cols[k], first_column + q)) : 0;
                     if (!completed && ok) mask |= 1u << k;
                 }
                 for (unsigned q = 0; q < LocalColumns; ++q) pending[q] = enabled[q] ? mask : 0;
@@ -88,19 +89,36 @@ APXCHOL_GPU_FUNCTION void dataflow_run(Memory m, unsigned lane, bool completed_r
             bool ready = have;
             if (!completed) {
                 unsigned pending_any = 0;
-                for (unsigned q = 0; q < LocalColumns; ++q) {
-                    unsigned bits[8];
+                if (LocalColumns >= 4) {
+                    // One vector load per source row fetches the tags of all this thread's columns.
+                    unsigned wanted = 0;
+                    for (unsigned q = 0; q < LocalColumns; ++q) wanted |= pending[q];
                     APXCHOL_UNROLL
-                    for (unsigned k = 0; k < 8; ++k)
-                        bits[k] = (pending[q] >> k) & 1 ? m.load(cols[k], first_column + q * RhsLanes) : 0;
-                    APXCHOL_UNROLL
-                    for (unsigned k = 0; k < 8; ++k)
-                        if (((pending[q] >> k) & 1) && bits[k] != 0x7f800001u) {
-                            values[q][k] = m.as_float(bits[k]);
-                            pending[q] &= ~(1u << k);
-                        }
-                    pending_any |= pending[q];
-                }
+                    for (unsigned k = 0; k < 8; ++k) {
+                        if (!((wanted >> k) & 1)) continue;
+                        unsigned bits[LocalColumns];
+                        m.load_columns(cols[k], first_column, bits, LocalColumns);
+                        for (unsigned q = 0; q < LocalColumns; ++q)
+                            if (((pending[q] >> k) & 1) && bits[q] != 0x7f800001u) {
+                                values[q][k] = m.as_float(bits[q]);
+                                pending[q] &= ~(1u << k);
+                            }
+                    }
+                    for (unsigned q = 0; q < LocalColumns; ++q) pending_any |= pending[q];
+                } else
+                    for (unsigned q = 0; q < LocalColumns; ++q) {
+                        unsigned bits[8];
+                        APXCHOL_UNROLL
+                        for (unsigned k = 0; k < 8; ++k)
+                            bits[k] = (pending[q] >> k) & 1 ? m.load(cols[k], first_column + q) : 0;
+                        APXCHOL_UNROLL
+                        for (unsigned k = 0; k < 8; ++k)
+                            if (((pending[q] >> k) & 1) && bits[k] != 0x7f800001u) {
+                                values[q][k] = m.as_float(bits[k]);
+                                pending[q] &= ~(1u << k);
+                            }
+                        pending_any |= pending[q];
+                    }
                 const unsigned physical_width = g * RhsLanes;
                 const unsigned group_mask =
                     (0xffffffffu >> (32 - physical_width)) << (lane & ~(physical_width - 1));
@@ -123,7 +141,7 @@ APXCHOL_GPU_FUNCTION void dataflow_run(Memory m, unsigned lane, bool completed_r
                 else {
                     if (sub == 0)
                         for (unsigned q = 0; q < LocalColumns; ++q)
-                            if (enabled[q]) m.publish(t.output, first_column + q * RhsLanes,
+                            if (enabled[q]) m.publish(t.output, first_column + q,
                                 t.kind == 1 ? total[q] : m.finish(rhs[q], diagonal[q], total[q]));
                     have = false;
                 }
