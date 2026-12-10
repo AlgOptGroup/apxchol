@@ -1742,7 +1742,7 @@ TEST(Solver, CpuMatrixRhsUsesIndependentStopsAndOneTimingTree) {
     }
 }
 
-TEST(Solver, CpuConcurrentPanelsMatchPanelsSolvedWithAWorkersThreads) {
+TEST(Solver, CpuConcurrentPanelsMatchPanelsSolvedOnOneThread) {
     std::vector<test::triplet> ring;
     constexpr int n = 9216;
     for (int i = 0; i < n; ++i) {
@@ -1767,10 +1767,10 @@ TEST(Solver, CpuConcurrentPanelsMatchPanelsSolvedWithAWorkersThreads) {
             set_col(guess, q, affine(0.5, exact.col(0), 0.0));
         }
         apxchol::solver owner(test::csc(*matrix), cpu_options());
-        // Four 8-column panels: four workers of one thread, four of two, and
-        // three threads on three workers of one thread.
-        for (const int budget : {4, 8, 3}) {
-            const int each = budget / std::min(4, budget);
+        // Four 8-column panels run on single-threaded workers with up to
+        // eight threads, and one at a time on all threads with more.
+        for (const int budget : {4, 8, 3, 9}) {
+            const int each = 2 * 4 >= budget ? 1 : budget;
             for (const bool warm : {false, true}) {
                 SCOPED_TRACE(::testing::Message() << rows << ' ' << budget << ' ' << warm);
                 Dense together(rows, width);
