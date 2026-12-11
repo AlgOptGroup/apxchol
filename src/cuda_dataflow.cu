@@ -269,9 +269,12 @@ void launch(cudaStream_t stream, dataflow_memory<Value, Columns, RhsLanes> memor
         unsigned((std::size_t(tail.rows) * Columns * 32 + kTailGemvBlock - 1) / kTailGemvBlock);
     if (tail.rows && memory.reverse)
         tail_backward_gemv<<<gemv_blocks, kTailGemvBlock, 0, stream>>>(memory, tail);
+    // With eight RHS lanes a 32-column thread keeps four columns in registers, not
+    // eight, which leaves room for two resident blocks per SM.
+    const unsigned blocks_per_sm = Columns == 32 && RhsLanes == 8 ? 2 : 1;
     if (memory.batches)
-        solve_dataflow<<<std::min(unsigned(grid), (memory.batches + 31) / 32), kDataflowBlock, 0, stream>>>(
-            memory);
+        solve_dataflow<<<std::min(unsigned(grid) * blocks_per_sm, (memory.batches + 31) / 32), kDataflowBlock, 0,
+                         stream>>>(memory);
     if (tail.rows && !memory.reverse) {
         tail_forward_rhs<<<gemv_blocks, kTailGemvBlock, 0, stream>>>(memory, tail);
         tail_forward_gemv<<<gemv_blocks, kTailGemvBlock, 0, stream>>>(memory, tail);
@@ -341,7 +344,7 @@ template void dataflow_solve<2, 1>(cudaStream_t, int, bool, const int*, const in
 template void dataflow_solve<4, 4>(cudaStream_t, int, bool, const int*, const int*, const void*, const float*, const double*, const unsigned*, const detail::gpu_dataflow::segment*, unsigned, unsigned*, unsigned, unsigned*, int, const float*, float*, const unsigned*, const double*, double*, unsigned, dataflow_tail);
 template void dataflow_solve<8, 4>(cudaStream_t, int, bool, const int*, const int*, const void*, const float*, const double*, const unsigned*, const detail::gpu_dataflow::segment*, unsigned, unsigned*, unsigned, unsigned*, int, const float*, float*, const unsigned*, const double*, double*, unsigned, dataflow_tail);
 template void dataflow_solve<16, 4>(cudaStream_t, int, bool, const int*, const int*, const void*, const float*, const double*, const unsigned*, const detail::gpu_dataflow::segment*, unsigned, unsigned*, unsigned, unsigned*, int, const float*, float*, const unsigned*, const double*, double*, unsigned, dataflow_tail);
-template void dataflow_solve<32, 4>(cudaStream_t, int, bool, const int*, const int*, const void*, const float*, const double*, const unsigned*, const detail::gpu_dataflow::segment*, unsigned, unsigned*, unsigned, unsigned*, int, const float*, float*, const unsigned*, const double*, double*, unsigned, dataflow_tail);
+template void dataflow_solve<32, 8>(cudaStream_t, int, bool, const int*, const int*, const void*, const float*, const double*, const unsigned*, const detail::gpu_dataflow::segment*, unsigned, unsigned*, unsigned, unsigned*, int, const float*, float*, const unsigned*, const double*, double*, unsigned, dataflow_tail);
 } // namespace apxchol::detail
 
 namespace apxchol::detail {
@@ -398,7 +401,8 @@ struct add_plan_counts {
 template <bool Emit, unsigned PlanLanes = 32>
 __global__ void pack_chunks(unsigned m, bool reverse, const int *ptr, unsigned split_min, unsigned chunks,
                             plan_counts *counts, const plan_counts *prefix, unsigned *words,
-                            gpu_dataflow::segment *segments, unsigned q_begin, unsigned q_end) {
+                            gpu_dataflow::segment *segments, unsigned q_begin, unsigned q_end,
+                            unsigned piece_lanes) {
     const unsigned chunk = blockIdx.x * blockDim.x + threadIdx.x;
     if (chunk > chunks || (Emit && chunk == chunks))
         return;
@@ -406,7 +410,8 @@ __global__ void pack_chunks(unsigned m, bool reverse, const int *ptr, unsigned s
     const unsigned first = min(q_end, max(q_begin, chunk * kPlanChunk));
     const unsigned last = max(first, min(q_end, chunk * kPlanChunk + kPlanChunk));
     const auto c = gpu_dataflow::pack_rows<Emit, PlanLanes>(ptr, {m, reverse}, first, last, split_min,
-                                                 Emit ? prefix[chunk] : plan_counts{}, words, segments);
+                                                 Emit ? prefix[chunk] : plan_counts{}, words, segments,
+                                                 piece_lanes);
     if constexpr (!Emit)
         counts[chunk] = c;
 }
@@ -424,7 +429,7 @@ dataflow_device_plan build_dataflow_device_plan(int m, bool reverse, int nnz, co
     const unsigned q_end = reverse ? unsigned(m) : unsigned(planned_rows);
     if (m < 0 || m == INT_MAX || nnz < m || !rowptr || split_min < -1 ||
         static_cast<bool>(diag) != static_cast<bool>(inv_scale2) ||
-        (plan_lanes != 8 && plan_lanes != 32))
+        (plan_lanes != 4 && plan_lanes != 8 && plan_lanes != 32))
         throw std::invalid_argument("GPU dataflow plan: invalid dimensions or metadata");
     dataflow_device_plan result;
     // Preserve the temporary cudaFree order while allocating at first use.
@@ -452,25 +457,40 @@ dataflow_device_plan build_dataflow_device_plan(int m, bool reverse, int nnz, co
     const int chunks = m / kPlanChunk + (m % kPlanChunk != 0);
     counts_by_chunk.allocate(2 * static_cast<std::size_t>(chunks + 1), "allocate tile counts and prefixes");
     plan_counts *prefix = counts_by_chunk.get() + chunks + 1;
+    plan_counts counts{};
+    unsigned piece_lanes = plan_lanes;
     auto count = [&]<unsigned Lanes>() {
         pack_chunks<false, Lanes><<<(chunks + 128) / 128, 128>>>(m, reverse, rowptr, split_min, chunks,
                                                              counts_by_chunk.get(), nullptr, nullptr, nullptr,
-                                                             q_begin, q_end);
+                                                             q_begin, q_end, piece_lanes);
+        dataflow_check(cudaGetLastError(), "tile count launch");
+        std::size_t scratch_bytes = 0;
+        dataflow_check(cub::DeviceScan::ExclusiveScan(nullptr, scratch_bytes, counts_by_chunk.get(), prefix,
+                                                      add_plan_counts{}, plan_counts{}, chunks + 1),
+                       "tile scan size");
+        if (!scratch.get()) scratch.allocate(scratch_bytes, "allocate tile scan scratch");
+        dataflow_check(cub::DeviceScan::ExclusiveScan(scratch.get(), scratch_bytes, counts_by_chunk.get(), prefix,
+                                                      add_plan_counts{}, plan_counts{}, chunks + 1),
+                       "tile prefix scan");
+        dataflow_check(cudaMemcpy(&counts, prefix + chunks, sizeof(counts), cudaMemcpyDeviceToHost),
+                       "download final counts");
     };
-    if (plan_lanes == 8) count.template operator()<8>();
+    if (plan_lanes == 4) {
+        count.template operator()<4>();
+        // A four-lane plan cuts long rows into pieces half as long as an
+        // eight-lane plan and needs about twice the partials. The short
+        // pieces are faster where long rows are few. Once they would need
+        // more partials than the factor has rows, a panel's workspace of
+        // rows + partials is mostly partials and each concurrent panel costs
+        // far more device memory: use the eight-lane pieces there, which
+        // take a second pass per piece and keep the eight-lane workspace.
+        if (counts.slots > static_cast<unsigned long long>(m)) {
+            piece_lanes = 8;
+            count.template operator()<4>();
+            result.host_download_bytes += sizeof(counts);
+        }
+    } else if (plan_lanes == 8) count.template operator()<8>();
     else count.template operator()<32>();
-    dataflow_check(cudaGetLastError(), "tile count launch");
-    std::size_t scratch_bytes = 0;
-    dataflow_check(cub::DeviceScan::ExclusiveScan(nullptr, scratch_bytes, counts_by_chunk.get(), prefix,
-                                                  add_plan_counts{}, plan_counts{}, chunks + 1),
-                   "tile scan size");
-    scratch.allocate(scratch_bytes, "allocate tile scan scratch");
-    dataflow_check(cub::DeviceScan::ExclusiveScan(scratch.get(), scratch_bytes, counts_by_chunk.get(), prefix,
-                                                  add_plan_counts{}, plan_counts{}, chunks + 1),
-                   "tile prefix scan");
-    plan_counts counts{};
-    dataflow_check(cudaMemcpy(&counts, prefix + chunks, sizeof(counts), cudaMemcpyDeviceToHost),
-                   "download final counts");
     result.host_download_bytes += sizeof(counts);
     if (counts.words > UINT_MAX || counts.segments >= gpu_dataflow::special_bit ||
         counts.slots + static_cast<unsigned long long>(m) >= gpu_dataflow::special_bit)
@@ -484,9 +504,11 @@ dataflow_device_plan build_dataflow_device_plan(int m, bool reverse, int nnz, co
     segments.allocate(counts.segments, "allocate segments");
     auto emit = [&]<unsigned Lanes>() {
         pack_chunks<true, Lanes><<<(chunks + 127) / 128, 128>>>(m, reverse, rowptr, split_min, chunks, nullptr,
-                                                            prefix, words.get(), segments.get(), q_begin, q_end);
+                                                            prefix, words.get(), segments.get(), q_begin, q_end,
+                                                            piece_lanes);
     };
-    if (plan_lanes == 8) emit.template operator()<8>();
+    if (plan_lanes == 4) emit.template operator()<4>();
+    else if (plan_lanes == 8) emit.template operator()<8>();
     else emit.template operator()<32>();
     dataflow_check(cudaGetLastError(), "emit chunk plans");
     dataflow_check(cudaDeviceSynchronize(), "finish device plan");
