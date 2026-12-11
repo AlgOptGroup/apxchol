@@ -201,28 +201,29 @@ private:
         auto stopped = solve_columns_once<Columns>(precond, b_host, x_host, tol, max_iter,
                                                     iterations, residuals, laplacian, x0);
         for (unsigned q = 0; q < Columns; ++q) {
-            int progress = iterations[q];
-            const auto restart = [&] {
-                return detail::pcg_restart(stopped[q], residuals[q] < tol, residuals[q],
-                                           progress, max_iter - iterations[q]);
-            };
-            if (!restart()) continue;
-            buffer<double> solution(static_cast<std::size_t>(n_));
+            buffer<double> solution;
             const auto output = x_host.col(q);
-            for (int64_t v = 0; v < n_; ++v) solution[v] = output[v];
-            const matrix_ref current(solution.data(), n_);
-            const const_matrix_ref rhs = b_host.col(q), initial = current;
-            while (restart()) {
+            const auto restart = [&](int progress, int remaining) {
+                return detail::pcg_restart(stopped[q], residuals[q] < tol, residuals[q],
+                                           progress, remaining);
+            };
+            detail::pcg_continue(iterations[q], max_iter, restart, [&](int remaining) {
+                if (solution.empty()) {
+                    solution.resize(static_cast<std::size_t>(n_));
+                    for (int64_t v = 0; v < n_; ++v) solution[v] = output[v];
+                }
+                const matrix_ref current(solution.data(), n_);
+                const const_matrix_ref rhs = b_host.col(q), initial = current;
                 std::array<int, 1> count{};
                 std::array<double, 1> residual{};
                 const auto next = solve_columns_once<1>(precond, rhs, current, tol,
-                    max_iter - iterations[q], count, residual, laplacian, &initial);
-                progress = count[0];
-                iterations[q] += progress;
+                    remaining, count, residual, laplacian, &initial);
                 residuals[q] = residual[0];
                 stopped[q] = next[0];
-            }
-            for (int64_t v = 0; v < n_; ++v) output[v] = solution[v];
+                return count[0];
+            });
+            if (!solution.empty())
+                for (int64_t v = 0; v < n_; ++v) output[v] = solution[v];
         }
     }
 
