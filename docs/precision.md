@@ -90,6 +90,11 @@ FP64 sweeps. A panel column and the single solve of the same right-hand side
 therefore apply preconditioners that differ by FP32 rounding, and their
 iteration counts can differ by 1.
 
+A CPU batched solve with at least as many 8-column panels as threads solves
+each panel on a single thread. A panel's reductions then add in single-thread
+order, so its columns can differ in the last digits from the same panel solved
+in a smaller call on all threads. Repeating the same call gives the same bits.
+
 CPU panels and CUDA scale every right-hand-side column relative to the
 preconditioner. With diagonal scale `d` the FP32 sweeps turn a residual `r`
 into about `r / sqrt(d)` and then `r / d`. The reference magnitude is the power
