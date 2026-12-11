@@ -1070,10 +1070,9 @@ void detail::cpu_route::solve_all(const_matrix_ref B, matrix_ref X, const const_
     const std::int64_t panels = B.cols() / wide;
     const int budget = omp_get_max_threads();
     // A worker solves on one thread: its triangular sweeps are then serial,
-    // which needs no schedule for a smaller team. With fewer panels than half
-    // the threads, one panel at a time on all threads uses the machine better.
-    const int workers = 2 * panels >= budget
-        ? static_cast<int>(std::min<std::int64_t>(panels, budget)) : 1;
+    // which needs no schedule for a smaller team. With fewer panels than
+    // threads, one panel at a time on all threads uses the machine better.
+    const int workers = panels >= budget ? budget : 1;
     std::int64_t first = 0;
     if (workers > 1) {
         constexpr int threads = 1;

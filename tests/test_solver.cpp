@@ -1768,9 +1768,9 @@ TEST(Solver, CpuConcurrentPanelsMatchPanelsSolvedOnOneThread) {
         }
         apxchol::solver owner(test::csc(*matrix), cpu_options());
         // Four 8-column panels run on single-threaded workers with up to
-        // eight threads, and one at a time on all threads with more.
-        for (const int budget : {4, 8, 3, 9}) {
-            const int each = 2 * 4 >= budget ? 1 : budget;
+        // four threads, and one at a time on all threads with more.
+        for (const int budget : {4, 3, 2, 5}) {
+            const int each = 4 >= budget ? 1 : budget;
             for (const bool warm : {false, true}) {
                 SCOPED_TRACE(::testing::Message() << rows << ' ' << budget << ' ' << warm);
                 Dense together(rows, width);

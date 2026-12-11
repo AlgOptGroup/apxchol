@@ -299,7 +299,10 @@ Copies on 1 GPU solve concurrently without storing the factor again. They share
 that GPU's compute and memory bandwidth.
 
 To solve many right-hand sides from a single thread, pass them to `solve(B)` as the
-columns of one matrix; the batched solver shares work between columns.
+columns of one matrix; the batched solver shares work between columns. On
+CPU, a call with at least as many 8-column panels as threads (64 columns for
+8 threads) runs the panels at once, one single-threaded worker per thread.
+Each worker holds its own panel workspace during the call.
 
 Python releases the GIL during native setup, solve and preconditioner calls.
 Keep input arrays unchanged until the call returns.
