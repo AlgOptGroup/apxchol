@@ -56,10 +56,12 @@ APXCHOL_GPU_FUNCTION counts pack_rows(APXCHOL_GPU_BUFFER(const Pointer) ptr, row
         if (!size)
             continue; // Initialization solves dependency-free rows.
         if (split_min && size > split_min) {
-            // One piece is one pass of piece_lanes sparse lanes over their
-            // prefetch window: the plan's own lanes, or more to need fewer
-            // partials. Cap partials for a single row, retaining the
-            // existing memory bound.
+            // piece_lanes sets the target piece size: the entries that many
+            // sparse lanes cover in one pass over their prefetch window. With
+            // the plan's own lanes a piece takes one pass; a larger value
+            // needs fewer partials and takes more than one pass per piece.
+            // Cap partials for a single row, retaining the existing memory
+            // bound.
             const unsigned piece = piece_lanes * prefetch;
             const unsigned pieces = (size + piece - 1) / piece;
             const unsigned bounded = pieces < 4096 ? pieces : 4096;
