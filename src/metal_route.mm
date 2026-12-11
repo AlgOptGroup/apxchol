@@ -926,30 +926,24 @@ void detail::metal_route::impl::solve_columns(detail::const_matrix_ref B, detail
     auto stopped = solve_columns_once<Columns>(B, X, results, cp, tol, max_iter, X0);
     for (unsigned q = 0; q < Columns; ++q) {
         auto& result = results[q];
-        auto progress = result.iterations;
-        const auto restart = [&] {
-            return detail::pcg_restart(stopped[q], result.converged, result.residual,
-                                       progress, max_iter - result.iterations);
-        };
-        if (!restart()) continue;
         const auto output = X.col(q);
-        detail::buffer<double> initial(d.n);
-        const auto copy_output = [&] {
-            for (std::size_t i = 0; i < d.n; ++i) initial[i] = output[std::int64_t(i)];
+        detail::buffer<double> initial;
+        const auto restart = [&](std::int64_t progress, std::int64_t remaining) {
+            return detail::pcg_restart(stopped[q], result.converged, result.residual,
+                                       progress, remaining);
         };
-        copy_output();
-        const detail::const_matrix_ref warm(initial.data(), std::int64_t(d.n));
-        while (restart()) {
+        detail::pcg_continue(result.iterations, max_iter, restart, [&](int remaining) {
+            initial.resize(d.n);
+            for (std::size_t i = 0; i < d.n; ++i) initial[i] = output[std::int64_t(i)];
+            const detail::const_matrix_ref warm(initial.data(), std::int64_t(d.n));
             solve_result attempt;
             const auto next = solve_columns_once<1>(B.middle_cols(q, 1), X.middle_cols(q, 1),
-                {&attempt, 1}, cp, tol, max_iter - result.iterations, &warm);
-            progress = attempt.iterations;
-            result.iterations += progress;
+                {&attempt, 1}, cp, tol, remaining, &warm);
             result.residual = attempt.residual;
             result.converged = attempt.converged;
             stopped[q] = next[0];
-            copy_output();
-        }
+            return attempt.iterations;
+        });
     }
 }
 

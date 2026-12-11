@@ -276,3 +276,37 @@ TEST(GpuPcg, OnlyVerifiedToleranceFailuresCanRestartWithinTheBudget) {
                          std::numeric_limits<double>::quiet_NaN()})
         EXPECT_FALSE(pcg_restart(true, false, value, 4, 1));
 }
+
+TEST(GpuPcg, ContinuationChargesEachCompletedAttempt) {
+    using apxchol::detail::pcg_continue;
+    auto restart = [](auto progress, auto remaining) {
+        return apxchol::detail::pcg_restart(true, false, 2e-8, progress, remaining);
+    };
+    struct failure {};
+    int total = 4;
+    EXPECT_THROW(pcg_continue(total, 10, restart, [&](int remaining) {
+        if (remaining == 4) throw failure{};
+        EXPECT_EQ(6, remaining);
+        return 2;
+    }), failure);
+    EXPECT_EQ(6, total);
+
+    std::int64_t wide = std::int64_t(std::numeric_limits<int>::max()) + 1;
+    pcg_continue(wide, 10, restart, [](int) { ADD_FAILURE(); return 1; });
+    EXPECT_EQ(std::int64_t(std::numeric_limits<int>::max()) + 1, wide);
+}
+
+TEST(GpuPcg, ContinuationStopsOnZeroProgressOrExhaustedBudget) {
+    for (int last : {0, 3}) {
+        int iterations = 2;
+        std::vector<int> budgets;
+        apxchol::detail::pcg_continue(iterations, 8, [](int progress, int remaining) {
+            return apxchol::detail::pcg_restart(true, false, 2e-8, progress, remaining);
+        }, [&](int remaining) {
+            budgets.push_back(remaining);
+            return budgets.size() == 1 ? 3 : last;
+        });
+        EXPECT_EQ(budgets, (std::vector<int>{6, 3}));
+        EXPECT_EQ(iterations, 5 + last);
+    }
+}
