@@ -28,7 +28,7 @@ struct row_order {
 template <bool Emit, unsigned PlanLanes = lanes, class Pointer>
 APXCHOL_GPU_FUNCTION counts pack_rows(APXCHOL_GPU_BUFFER(const Pointer) ptr, row_order order, unsigned first, unsigned last,
                                        unsigned split_min, counts base = {}, APXCHOL_GPU_BUFFER(unsigned) words = nullptr,
-                                       APXCHOL_GPU_BUFFER(segment) segments = nullptr) {
+                                       APXCHOL_GPU_BUFFER(segment) segments = nullptr, unsigned piece_lanes = PlanLanes) {
     static_assert(PlanLanes && PlanLanes <= lanes && !(PlanLanes & (PlanLanes - 1)));
     counts c;
     auto pad = [&](unsigned alignment) {
@@ -56,10 +56,13 @@ APXCHOL_GPU_FUNCTION counts pack_rows(APXCHOL_GPU_BUFFER(const Pointer) ptr, row
         if (!size)
             continue; // Initialization solves dependency-free rows.
         if (split_min && size > split_min) {
-            // One piece is one pass of the plan's sparse lanes over their
-            // prefetch window. Cap partials for a single row, retaining the
-            // existing memory bound.
-            constexpr unsigned piece = PlanLanes * prefetch;
+            // piece_lanes sets the target piece size: the entries that many
+            // sparse lanes cover in one pass over their prefetch window. With
+            // the plan's own lanes a piece takes one pass; a larger value
+            // needs fewer partials and takes more than one pass per piece.
+            // Cap partials for a single row, retaining the existing memory
+            // bound.
+            const unsigned piece = piece_lanes * prefetch;
             const unsigned pieces = (size + piece - 1) / piece;
             const unsigned bounded = pieces < 4096 ? pieces : 4096;
             const unsigned width =

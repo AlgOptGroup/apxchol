@@ -784,8 +784,7 @@ public:
         static_assert(Columns == 1 || Columns == 2 || Columns == 4 ||
                       Columns == 8 || Columns == 16 || Columns == 32);
         require_ready();
-        // Panels of four or more columns use four RHS lanes per sparse lane.
-        constexpr unsigned RhsLanes = Columns >= 4 ? 4 : 1;
+        constexpr unsigned RhsLanes = panel_rhs_lanes(Columns);
         if constexpr (Columns > 1) reserve_panel_workspace(Columns);
         solve_LLt_dev_impl<Columns, RhsLanes>(stream, active, d_in, d_out, active_stride);
     }
@@ -797,7 +796,7 @@ public:
         static_assert(Columns == 1 || Columns == 2 || Columns == 4 ||
                       Columns == 8 || Columns == 16 || Columns == 32);
         require_ready();
-        constexpr unsigned RhsLanes = Columns >= 4 ? 4 : 1;
+        constexpr unsigned RhsLanes = panel_rhs_lanes(Columns);
         if constexpr (Columns > 1) reserve_panel_workspace(Columns);
         solve_LLt_dev_impl<Columns, RhsLanes>(stream, active, d_in, nullptr, active_stride, d_out);
     }
@@ -1075,14 +1074,23 @@ private:
     // Rows longer than this are split across warps in the panel plans, whose
     // eight sparse lanes cover a row eight times more slowly than a scalar warp.
     static constexpr unsigned kPanelSplitMin = 128;
+    // RHS lanes per sparse lane of a panel's warp. Four to sixteen columns use
+    // four; 32 columns use eight, which halves the columns a thread holds in
+    // registers and lets twice as many blocks reside per SM.
+    static constexpr unsigned panel_rhs_lanes(unsigned columns) {
+        return columns == 32 ? 8 : columns >= 4 ? 4 : 1;
+    }
     static void build_lane_plans(state& s, const int* L_row_ptr, const int* LT_row_ptr) {
-        std::array<detail::dataflow_device_plan, 2> next{};
+        // Forward and backward plans with 8 sparse lanes (4 RHS lanes), then
+        // with 4 sparse lanes (8 RHS lanes).
+        std::array<detail::dataflow_device_plan, 4> next{};
         try {
-            for (unsigned reverse = 0; reverse < 2; ++reverse) {
-                next[reverse] = detail::build_dataflow_device_plan(
+            for (unsigned i = 0; i < 4; ++i) {
+                const unsigned reverse = i % 2;
+                next[i] = detail::build_dataflow_device_plan(
                     static_cast<int>(s.m), reverse, static_cast<int>(s.nnz),
                     reverse ? LT_row_ptr : L_row_ptr, int(kPanelSplitMin),
-                    nullptr, nullptr, 8, planned_rows(s));
+                    nullptr, nullptr, i < 2 ? 8 : 4, planned_rows(s));
             }
         } catch (...) {
             for (auto& plan : next) {
@@ -1106,6 +1114,7 @@ private:
                             unsigned active_stride = 1, float* out32 = nullptr) const {
         // Initialize roots, then solve each direction with the shared dataflow worker.
         const int m = static_cast<int>(data_->m);
+        const unsigned plan = RhsLanes == 8 ? 2 : 0;
         const unsigned tag_count = unsigned(data_->m) + unsigned(Columns == 1 ? data_->df_slots : data_->df_panel_slots);
         auto* const y = Columns == 1 ? ws_.d_y : ws_.d_panel_y;
         auto* const tags = Columns == 1 ? ws_.d_df_tag : ws_.d_df_panel_tag;
@@ -1121,15 +1130,15 @@ private:
         auto tail = data_->tail;
         if (tail.rows) tail.scratch = tags + std::size_t(tail.begin) * Columns;
         dataflow_solve<Columns, RhsLanes>(stream, m, false, data_->L_row_ptr, data_->L_col_idx, data_->L_values, data_->diag, nullptr,
-                       RhsLanes == 1 ? data_->d_fwd_words : data_->lane_plans[0].words,
-                       RhsLanes == 1 ? data_->d_fwd_segments : data_->lane_plans[0].segments,
-                       RhsLanes == 1 ? data_->fwd_batches : data_->lane_plans[0].n_batches,
+                       RhsLanes == 1 ? data_->d_fwd_words : data_->lane_plans[plan].words,
+                       RhsLanes == 1 ? data_->d_fwd_segments : data_->lane_plans[plan].segments,
+                       RhsLanes == 1 ? data_->fwd_batches : data_->lane_plans[plan].n_batches,
                        forward_tags, tag_count, ws_.d_df_ticket, data_->df_grid, ws_.d_x, forward_out, active, rhs64, nullptr, active_stride,
                        tail);
         dataflow_solve<Columns, RhsLanes>(stream, m, true, data_->LT_row_ptr, data_->LT_col_idx, data_->LT_values, data_->diag, data_->inv_scale2,
-                       RhsLanes == 1 ? data_->d_bck_words : data_->lane_plans[1].words,
-                       RhsLanes == 1 ? data_->d_bck_segments : data_->lane_plans[1].segments,
-                       RhsLanes == 1 ? data_->bck_batches : data_->lane_plans[1].n_batches,
+                       RhsLanes == 1 ? data_->d_bck_words : data_->lane_plans[plan + 1].words,
+                       RhsLanes == 1 ? data_->d_bck_segments : data_->lane_plans[plan + 1].segments,
+                       RhsLanes == 1 ? data_->bck_batches : data_->lane_plans[plan + 1].n_batches,
                        tags, tag_count, ws_.d_df_ticket, data_->df_grid, y, out32 ? out32 : ws_.d_x, active, nullptr, out64, active_stride,
                        tail);
     }
@@ -1155,6 +1164,8 @@ private:
                 d_fwd_words, d_bck_words, d_fwd_segments, d_bck_segments,
                 lane_plans[0].words, lane_plans[0].segments,
                 lane_plans[1].words, lane_plans[1].segments,
+                lane_plans[2].words, lane_plans[2].segments,
+                lane_plans[3].words, lane_plans[3].segments,
                 d_tail_inverse, d_tail_inverse_t};
             for (void* allocation : allocations)
                 if (allocation) (void)cudaFree(allocation);
@@ -1182,7 +1193,7 @@ private:
         int           df_split_rows = 0;           // rows the plan split (both directions summed)
         int           df_grid         = 0;
         std::array<unsigned, 2> df_split_min{};
-        std::array<detail::dataflow_device_plan, 2> lane_plans{};
+        std::array<detail::dataflow_device_plan, 4> lane_plans{};
         // Dense tail applied by its exact inverse (choose_dense_tail).
         detail::dataflow_tail tail{};
         float* d_tail_inverse = nullptr;
