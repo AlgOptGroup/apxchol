@@ -560,6 +560,41 @@ TEST(GpuDirectCsc, DenseResidualTailSolvesToTolerance) {
 #endif
 }
 
+// The tail covers the last kDataflowTailMaxRows rows when they span at least
+// kDenseTailMinRounds rounds, and the trailing chain otherwise.
+TEST(GpuDirectCsc, DenseTailWidensOnDeepTails) {
+#if !defined(APXCHOL_USE_CUDA)
+    GTEST_SKIP() << "CUDA build required";
+#else
+    using apxchol::detail::cuda_dense_tail_begin;
+    using apxchol::detail::kDenseTailMinRounds;
+    constexpr std::size_t wide = apxchol::detail::kDataflowTailMaxRows, m = 3 * wide;
+    // SDDM factor of m rows: one round of `head` rows, then rounds of `step`
+    // rows, then `chain` single-vertex rounds.
+    auto factor = [&](std::size_t step, std::size_t chain) {
+        apxchol::factorization F;
+        F.sddm = true;
+        csc_access::resize(F.L, node_index(m));
+        const std::size_t head = m - chain - (wide - chain) / step * step;
+        F.rounds.push_back({m, head});
+        for (std::size_t done = head; done < m - chain; done += step) F.rounds.push_back({m - done, step});
+        for (std::size_t k = 0; k < chain; ++k) F.rounds.push_back({chain - k, 1});
+        return F;
+    };
+    const std::size_t shallow = wide / (kDenseTailMinRounds / 2);   // about half the rounds
+    EXPECT_EQ(cuda_dense_tail_begin(factor(shallow, 0)), -1);
+    EXPECT_EQ(cuda_dense_tail_begin(factor(shallow, 10)), std::int64_t(m - 10));
+    EXPECT_EQ(cuda_dense_tail_begin(factor(wide / kDenseTailMinRounds, 0)), std::int64_t(m - wide));
+    // A chain of kDenseTailMinRounds single rows is deep by itself.
+    EXPECT_EQ(cuda_dense_tail_begin(factor(wide, kDenseTailMinRounds)), std::int64_t(m - wide));
+    // Columns after the last round count as one round each.
+    auto open = factor(shallow, 0);
+    std::size_t dropped = 0;
+    while (dropped < kDenseTailMinRounds) { dropped += open.rounds.back().is_size; open.rounds.pop_back(); }
+    EXPECT_EQ(cuda_dense_tail_begin(open), std::int64_t(m - wide));
+#endif
+}
+
 // The dense tail reaches the triangular solve: the solver applies the tail
 // block by its exact inverse, for one right-hand side and for a panel, and the
 // solutions match the CPU route (no dense tail) within the PCG tolerance.
