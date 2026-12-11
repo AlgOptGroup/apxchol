@@ -1110,9 +1110,9 @@ void detail::cpu_route::solve_all(const_matrix_ref B, matrix_ref X, const const_
         }
         work(this, 0);
         for (auto& thread : pool) thread.join();
+        if (timings) { (*timings)("cpu_panels"); timings->ascend(); }
         for (const auto& error : errors)
             if (error) std::rethrow_exception(error);
-        if (timings) { (*timings)("cpu_panels"); timings->ascend(); }
         first = panels * wide;
     }
     while (first < B.cols()) {

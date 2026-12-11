@@ -1764,7 +1764,7 @@ TEST(Solver, CpuConcurrentPanelsMatchPanelsSolvedOnOneThread) {
             for (int i = 0; i < rows; ++i) exact(i, 0) = std::sin((i + 1) * (q + 1) * 0.11) + 0.1 * q;
             if (matrix == &laplacian) subtract_mean(exact.col(0));
             set_col(rhs, q, test::multiply(*matrix, exact.col(0)));
-            set_col(guess, q, affine(0.5, exact.col(0), 0.0));
+            for (int i = 0; i < rows; ++i) guess(i, q) = 0.5 * exact(i, 0);
         }
         apxchol::solver owner(test::csc(*matrix), cpu_options());
         // Four 8-column panels run on single-threaded workers with up to

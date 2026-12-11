@@ -91,7 +91,7 @@ therefore apply preconditioners that differ by FP32 rounding, and their
 iteration counts can differ by 1.
 
 A CPU batched solve with at least as many 8-column panels as threads solves
-each panel on one thread. A panel's reductions then add in single-thread
+each panel on a single thread. A panel's reductions then add in single-thread
 order, so its columns can differ in the last digits from the same panel solved
 in a smaller call on all threads. Repeating the same call gives the same bits.
 
