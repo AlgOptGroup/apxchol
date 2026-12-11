@@ -28,18 +28,37 @@
 
 namespace apxchol::detail {
 
-/// First column of F's trailing dependency chain, or -1: the columns of
-/// its last single-vertex rounds and any columns after the last round,
-/// which are eliminated one at a time. CUDA setup records its exact dense
-/// block this way, and the rounds are saved with the factor, so a fresh,
-/// reloaded or adopted factor gets the same chain.
+// A factor whose last kDataflowTailMaxRows rows span at least this many
+// elimination rounds gets a dense tail of that size. The reverse sweep waits
+// once per round, so most of its waiting sits in such a tail. On the test
+// suite's GKS factors, graphs and 3-D grids span 136 to 1,987 rounds there,
+// and 2-D grids, FEM, circuit and IPM operators 43 to 77.
+inline constexpr std::size_t kDenseTailMinRounds = 128;
+
+/// First column of F's dense tail, or -1. By default the tail is the
+/// trailing dependency chain: the columns of its last single-vertex rounds
+/// and any columns after the last round, which are eliminated one at a
+/// time. When the last kDataflowTailMaxRows rows span at least
+/// kDenseTailMinRounds rounds (a column after the last round counts as
+/// one), the tail is those rows. The rounds are saved with the factor, so a
+/// fresh, reloaded or adopted factor gets the same tail.
 inline std::int64_t cuda_dense_tail_begin(const factorization& F) {
     if (F.rounds.empty()) return -1;
-    std::size_t begin = 0;
-    for (const auto& round : F.rounds) begin += round.is_size;
+    const std::size_t m = static_cast<std::size_t>(F.L.rows()) - !F.sddm;
+    std::size_t end = 0;
+    for (const auto& round : F.rounds) end += round.is_size;
+    if (m >= 2 * std::size_t(kDataflowTailMaxRows)) {
+        const std::size_t lo = m - kDataflowTailMaxRows;
+        std::size_t rounds = end < m ? m - std::max(end, lo) : 0, last = end;
+        for (auto r = F.rounds.rbegin(); r != F.rounds.rend() && last > lo; ++r) {
+            rounds += r->is_size && last - r->is_size < m;
+            last -= r->is_size;
+        }
+        if (rounds >= kDenseTailMinRounds) return static_cast<std::int64_t>(lo);
+    }
+    std::size_t begin = end;
     for (auto r = F.rounds.rbegin(); r != F.rounds.rend() && r->is_size <= 1; ++r)
         begin -= r->is_size;
-    const std::size_t m = static_cast<std::size_t>(F.L.rows()) - !F.sddm;
     return begin < m ? static_cast<std::int64_t>(begin) : -1;
 }
 
