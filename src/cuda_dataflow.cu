@@ -478,9 +478,12 @@ dataflow_device_plan build_dataflow_device_plan(int m, bool reverse, int nnz, co
     if (plan_lanes == 4) {
         count.template operator()<4>();
         // A four-lane plan cuts long rows into pieces half as long as an
-        // eight-lane plan. When those would need more partials than the
-        // factor has rows, the panel workspace is mostly partials: use the
-        // eight-lane pieces, which cost a second pass per piece.
+        // eight-lane plan and needs about twice the partials. The short
+        // pieces are faster where long rows are few. Once they would need
+        // more partials than the factor has rows, a panel's workspace of
+        // rows + partials is mostly partials and each concurrent panel costs
+        // far more device memory: use the eight-lane pieces there, which
+        // take a second pass per piece and keep the eight-lane workspace.
         if (counts.slots > static_cast<unsigned long long>(m)) {
             piece_lanes = 8;
             count.template operator()<4>();
