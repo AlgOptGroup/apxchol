@@ -1,3 +1,4 @@
+#include "apxchol/csc_work.h"
 #include "metal_setup.h"
 #include "metal_setup_options.h"
 #include "apxchol/solver/partition/block_greedy.h"
@@ -51,7 +52,7 @@ input_buffers upload(id<MTLDevice> device, csc_ref<double> A) {
                 const double value = A.val[p];
                 valid = valid && metal_schedule::in_range(value);
                 values[p] = metal_host::split(value);
-                if (row >= col && double(float(value)) != value) exact = false;
+                if (row >= col && fp32_inexact(value)) exact = false;
                 if (row == col && value > 0) {
                     min_diagonal = std::min(min_diagonal, value);
                     max_diagonal = std::max(max_diagonal, value);

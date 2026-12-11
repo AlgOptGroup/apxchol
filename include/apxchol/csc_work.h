@@ -16,6 +16,12 @@
 
 namespace apxchol::detail {
 
+// Host round-trip classification; retain the caller's floating-point mode.
+// Infinities classify as exact and NaNs as inexact; callers validate finiteness separately.
+inline bool fp32_inexact(double value) {
+    return static_cast<double>(static_cast<float>(value)) != value;
+}
+
 // Sorted, unique CSC storage uses the lower triangle for both symmetric entries.
 // Missing partners invalidate the caller's unpublished output.
 template<class Values>
