@@ -3469,7 +3469,13 @@ TEST(GpuCycleSampler, NormalReferenceAndOversizedMomentLaw) {
                     for(std::size_t i=cut;i<d;++i)EXPECT_EQ(core_degree[i],2u);
                     std::vector<std::size_t> permutation(h);std::iota(permutation.begin(),permutation.end(),cut);
                     apxchol::random_stream rng{apxchol::detail::gpu_round_shadow_pivot_seed(run_seed,pivot)};
-                    for(auto k=h;k>1;--k)std::swap(permutation[k-1],permutation[apxchol::detail::uniform_index(rng,k)]);
+                    // Generate the reference permutation independently of the device draw.
+                    for (auto k = h; k > 1; --k) {
+                        const auto cutoff = -std::uint64_t(k) % k;
+                        auto bits = rng.next();
+                        while (bits < cutoff) bits = rng.next();
+                        std::swap(permutation[k-1], permutation[bits % k]);
+                    }
                     std::vector<std::pair<std::size_t,std::size_t>> expected_core;
                     for(std::size_t k=0;k<h;++k)expected_core.emplace_back(
                         std::min(permutation[k],permutation[(k+1)%h]),std::max(permutation[k],permutation[(k+1)%h]));

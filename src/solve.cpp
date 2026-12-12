@@ -142,7 +142,7 @@ inline operator_storage_properties scan_operator_storage(detail::csc_ref<double>
             const edge_index begin = outer[col];
             const edge_index end = outer[col + 1];
             for (edge_index p = begin; p < end; ++p) {
-                if (static_cast<double>(static_cast<float>(v[p])) != v[p])
+                if (detail::fp32_inexact(v[p]))
                     exact = false;
                 if (p > begin && inner[p - 1] > inner[p])
                     sorted = false;

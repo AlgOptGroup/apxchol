@@ -58,7 +58,7 @@ inline bool try_build_permuted_symmetric_csr(
                     ++upper;
                 } else {
                     if (row > col) ++lower;
-                    if (static_cast<double>(static_cast<float>(input[p])) != input[p])
+                    if (fp32_inexact(input[p]))
                         exact = false;
                 }
             }

@@ -1,4 +1,5 @@
 #pragma once
+#include "apxchol/csc_work.h"
 #include "apxchol/detail/csc_matrix.h"
 #include <algorithm>
 #include <atomic>
@@ -53,7 +54,7 @@ bool reflect_lower_to_csr(csc_ref<double> L, std::span<Offset> row_ptr,
             const double value = input[p];
             if (!std::isfinite(value)) finite = false;
             if constexpr (CheckFp32)
-                if (double(float(value)) != value) exact = false;
+                if (fp32_inexact(value)) exact = false;
             const Offset slot = std::atomic_ref(pos[mapped_row]).fetch_add(1, std::memory_order_relaxed);
             indices[slot] = static_cast<Index>(target);
             values[slot] = value;
