@@ -7,10 +7,7 @@ constexpr double kCycleInfinity = std::numeric_limits<double>::infinity();
 constexpr std::uint32_t kCycleCooperativeDegree = 128;
 __device__ std::uint32_t cycle_uniform_index(unsigned long long& state,
                                             std::uint32_t bound) {
-    const auto b = static_cast<unsigned long long>(bound), threshold = -b % b;
-    unsigned long long value;
-    do { value = next_random(state); } while (value < threshold);
-    return static_cast<std::uint32_t>(value % b);
+    return static_cast<std::uint32_t>(random_bits::bounded(&state, bound));
 }
 __device__ bool cycle_pool_edge(double value) {
     // Match pool insertion: positive subnormals survive; zero/overflow do not.

@@ -45,10 +45,7 @@ inline void sample_cycle_gks_fallback(std::span<weighted_neighbor> n, double piv
     tree_elimination{}.sample_clique(n, pivot, seed, out);
 }
 inline std::size_t uniform_index(random_stream& rng, std::size_t bound) {
-    const auto b = static_cast<std::uint64_t>(bound), threshold = -b % b;
-    std::uint64_t value;
-    do { value = rng.next(); } while (value < threshold);
-    return value % b;
+    return random_bits::bounded(&rng.state, bound);
 }
 struct trace_cycle_plan {
     enum slot : std::size_t { mass_sum=0, square_sum=1 };

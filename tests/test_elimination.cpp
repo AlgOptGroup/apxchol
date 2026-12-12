@@ -182,6 +182,14 @@ TEST(TreeSampler, SuffixUpperBoundMatchesAllRandomizedSuffixes) {
     }
 }
 
+TEST(CycleSampler, BoundedDrawConsumesRejectedValue) {
+    // The first increment wraps to zero. For bound 3, that draw must be rejected.
+    constexpr std::uint64_t increment = 0x9e3779b97f4a7c15ULL;
+    apxchol::random_stream rng{0 - increment};
+    EXPECT_EQ(apxchol::detail::uniform_index(rng, 3), 1u);
+    EXPECT_EQ(rng.state, increment);
+}
+
 TEST(CycleSampler, PreservesDegreeTwoAndDeclaredCapacity) {
     for (auto kind : {clique_sampler::trace_cycle}) {
         tree_elimination rule{.sampler = kind};
