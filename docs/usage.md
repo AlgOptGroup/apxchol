@@ -302,7 +302,9 @@ To solve many right-hand sides from a single thread, pass them to `solve(B)` as 
 columns of one matrix; the batched solver shares work between columns. On
 CPU, a call with at least as many 8-column panels as threads (64 columns for
 8 threads) runs the panels at once, one single-threaded worker per thread.
-Each worker holds its own panel workspace during the call.
+Each worker holds its own panel workspace during the call. For a wide batch,
+setting `num_threads` to at most the number of columns divided by 8 enables
+this. The panel workspace then needs up to about 48 bytes per row per column.
 
 Python releases the GIL during native setup, solve and preconditioner calls.
 Keep input arrays unchanged until the call returns.
