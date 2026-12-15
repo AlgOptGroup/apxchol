@@ -118,7 +118,9 @@ struct network_solve {
             if (second.dropped) mid = network_components::expand(first.S.ref(), second, components.low);
             components.full = network_components::expand(a, first, second.dropped ? mid : components.low);
         }
-        return components.compatible(b, allowance);
+        if (!components.compatible(b, allowance)) return false;
+        if (second.dropped) second.retain_pivot_entries(first.S);
+        return true;
     }
 
     network_layer& last() { return second.dropped ? second : first; }

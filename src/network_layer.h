@@ -11,6 +11,7 @@
 #include <numeric>
 #include <span>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace apxchol::detail {
@@ -253,6 +254,44 @@ struct network_layer {
             std::memmove(rows + out[c], rows + cap[c], size * sizeof(node_index));
             std::memmove(vals + out[c], vals + cap[c], size * sizeof(double));
         }
+    }
+
+    // Once the Schur complement is built, restriction reads the pivot entries
+    // in surviving columns and lifting reads the pivot columns themselves.
+    // Keep both orientations in their original order, including pivot diagonals.
+    void retain_pivot_entries(csc_matrix<double>& input) const {
+        const auto a = input.ref();
+        auto keep = [&](node_index j, edge_index p) {
+            return id[j] < 0 || id[a.idx[p]] < 0;
+        };
+        csc_matrix<double> kept(a.n, 0);
+        auto* offsets = kept.ptr();
+        offsets[0] = 0;
+        #pragma omp parallel
+        {
+            const auto [lo, hi] = work_balanced_range(a.ptr, a.n);
+            for (auto j = lo; j < hi; ++j) {
+                edge_index count = 0;
+                for (auto p = a.ptr[j]; p < a.ptr[j + 1]; ++p)
+                    count += keep(j, p);
+                offsets[j + 1] = count;
+            }
+        }
+        std::partial_sum(offsets, offsets + a.n + 1, offsets);
+        kept.resize_nonzeros(offsets[a.n]);
+        #pragma omp parallel
+        {
+            const auto [lo, hi] = work_balanced_range(a.ptr, a.n);
+            for (auto j = lo; j < hi; ++j) {
+                auto out = offsets[j];
+                for (auto p = a.ptr[j]; p < a.ptr[j + 1]; ++p) {
+                    if (!keep(j, p)) continue;
+                    kept.idx()[out] = a.idx[p];
+                    kept.val()[out++] = a.val[p];
+                }
+            }
+        }
+        input = std::move(kept);
     }
 
     std::vector<double> restrict_load(csc_ref<double> a, std::span<const double> b) const {

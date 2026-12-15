@@ -14,6 +14,10 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+#if !defined(APXCHOL_USE_METAL) && !defined(APXCHOL_USE_CUDA) && !defined(APXCHOL_64BIT_EDGE_INDICES)
+#include "../src/network_solve.h"
+#include "grid_laplacian.h"
+#endif
 
 using csc_access = apxchol::detail::sparse_csc_access;
 namespace test = apxchol::test;
@@ -148,6 +152,39 @@ TEST(SolveRoutes, OneShotRecoversIndependentPairsWithoutIterations) {
     const auto bad = apxchol::solve(test::csc(matrix), b, 1.e-8, 5, {}, options);
     EXPECT_FALSE(bad.converged);
     EXPECT_GE(bad.residual, 1.e-8);
+}
+
+TEST(SolveRoutes, OneShotKeepsOnlySecondPivotEntriesForRecovery) {
+    const auto matrix = test::grid_laplacian(2, 64);
+    const auto b = test::multiply(matrix, test::random_vector(matrix.rows, 42));
+    const apxchol::detail::csc_input input(test::csc(matrix));
+    apxchol::detail::network_solve plan;
+    ASSERT_TRUE(plan.prepare(input, b, 1.e-8));
+    ASSERT_GT(plan.second.dropped, 0);
+
+    apxchol::detail::network_layer full;
+    full.build_exact(input, true);
+    const auto before = full.S.ref();
+    const auto kept = plan.first.S.ref();
+    ASSERT_EQ(kept.n, before.n);
+    ASSERT_LT(kept.nnz(), before.nnz());
+    EXPECT_EQ(plan.first.S.nnz(), kept.nnz());
+    const auto& id = plan.second.id;
+    for (apxchol::node_index j = 0; j < before.n; ++j) {
+        auto q = kept.ptr[j];
+        for (auto p = before.ptr[j]; p < before.ptr[j + 1]; ++p) {
+            if (id[j] >= 0 && id[before.idx[p]] >= 0) continue;
+            ASSERT_LT(q, kept.ptr[j + 1]);
+            EXPECT_EQ(kept.idx[q], before.idx[p]);
+            EXPECT_EQ(kept.val[q], before.val[p]);
+            ++q;
+        }
+        EXPECT_EQ(q, kept.ptr[j + 1]);
+    }
+    const auto mid = full.restrict_load(input, b);
+    EXPECT_EQ(plan.second.restrict_load(kept, mid), plan.second.restrict_load(before, mid));
+    const auto y = test::random_vector(plan.second.S.rows(), 17);
+    EXPECT_EQ(plan.second.lift(kept, mid, y), plan.second.lift(before, mid, y));
 }
 
 TEST(SolveRoutes, OneShotChecksOriginalEquationsAfterTwoReductions) {
