@@ -33,6 +33,8 @@
 #if defined(APXCHOL_USE_METAL)
 #include "metal_device.h"
 #include "metal_setup_options.h"
+#elif !defined(APXCHOL_USE_CUDA) && !defined(APXCHOL_64BIT_EDGE_INDICES)
+#include "network_solve.h"
 #endif
 
 namespace apxchol {
@@ -1656,10 +1658,27 @@ solve_result solve_once(basic_csc_view<Index> A, std::span<const double> b,
                         std::optional<double> tol, std::optional<int> max_iter,
                         std::span<const double> x0, const solve_options& opts) {
     // Reject invalid limits and lengths before paying for setup.
-    resolve_solve_parameters(tol, max_iter);
+    [[maybe_unused]] const auto [target, budget] = resolve_solve_parameters(tol, max_iter);
     check_rhs_length(b, A.n);
     if (!x0.empty() && std::cmp_not_equal(x0.size(), A.n))
         throw std::invalid_argument("apxchol: initial guess length does not match the operator");
+#if !defined(APXCHOL_USE_METAL) && !defined(APXCHOL_USE_CUDA) && !defined(APXCHOL_64BIT_EDGE_INDICES)
+    if (A.n >= 64 && x0.empty() && budget > 0 && target >= 1.e-12 && target < 1 &&
+        opts.backend != solve_backend::gpu) {
+        detail::validate_solve_options(opts);
+        const detail::thread_budget threads(opts.num_threads);
+        std::optional<detail::csc_input> input(std::in_place, A);
+        {
+            detail::network_solve plan;
+            if (plan.prepare(*input, b, target))
+                return plan.run(*input, b, target, budget, opts);
+        }
+        // Reuse the checked view and release any converted indices before PCG.
+        solver owner = detail::solver_access::make(*input, opts);
+        input.reset();
+        return owner.solve(b, tol, max_iter);
+    }
+#endif
     solver owner(A, opts);
     return owner.solve(b, tol, max_iter, x0);
 }

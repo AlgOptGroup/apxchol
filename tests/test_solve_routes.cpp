@@ -8,6 +8,7 @@
 #include "apxchol/solver/detail/solver_route.h"
 #include <cstdlib>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -99,6 +100,90 @@ TEST(SolveRoutes, ExplicitCpuDoesNotPrewarm) {
     EXPECT_EQ(apxchol::detail::cuda_context::state().started, started);
 #endif
 }
+
+#if !defined(APXCHOL_USE_METAL) && !defined(APXCHOL_USE_CUDA) && !defined(APXCHOL_64BIT_EDGE_INDICES)
+TEST(SolveRoutes, OneShotRecoversIndependentPairsWithoutIterations) {
+    // Eliminating one endpoint of every edge leaves one zero equation per
+    // component. A balanced load needs no PCG steps on the reduced graph.
+    constexpr int n = 80;
+    std::vector<test::triplet> t;
+    std::vector<double> b(n);
+    for (int i = 0; i < n; i += 2) {
+        t.insert(t.end(), {{i, i, 1}, {i + 1, i + 1, 1}, {i + 1, i, -1}, {i, i + 1, -1}});
+        b[i] = 1;
+        b[i + 1] = -1;
+    }
+    const auto matrix = test::from_triplets(n, n, t);
+    apxchol::solve_options options;
+    options.backend = apxchol::solve_backend::cpu;
+    for (auto sampler : {apxchol::clique_sampler::gks, apxchol::clique_sampler::trace_cycle}) {
+        options.factor_opts.experimental.sampler = sampler;
+        const auto r = apxchol::solve(test::csc(matrix), b, 1.e-8, 1, {}, options);
+        ASSERT_TRUE(r.converged);
+        EXPECT_EQ(r.iterations, 0);
+        EXPECT_EQ(test::relative_residual(matrix, r.x, b), 0.);
+        EXPECT_EQ(r.residual, 0.);
+        for (int i = 0; i < n; ++i) EXPECT_EQ(r.x[i], .5 * b[i]);
+    }
+    EXPECT_FALSE(apxchol::solve(test::csc(matrix), b, 1.e-8, 0, {}, options).converged);
+
+    // One heavier edge at the end must disqualify the unit-weight shortcut.
+    auto weighted = matrix;
+    for (auto& v : std::span(weighted.values).last(4)) v *= 2.;
+    const auto full = apxchol::solve(test::csc(weighted), b, 1.e-10, 5, {}, options);
+    ASSERT_TRUE(full.converged);
+    expect_solution(weighted, b, full);
+    EXPECT_LT(test::relative_residual(weighted, full.x, b), 1.e-10);
+    EXPECT_NEAR(full.x[n - 2] - full.x[n - 1], .5, 1.e-8);
+
+    // Still sorted, with the correct degree and unit weight in every column.
+    // Moving one endpoint without its transpose breaks symmetry.
+    auto unpaired = matrix;
+    unpaired.row_idx[unpaired.col_ptr[n - 1]] = n - 3;
+    EXPECT_THROW(apxchol::solve(test::csc(unpaired), b, 1.e-8, 5, {}, options),
+                 std::invalid_argument);
+
+    b[0] += 1;
+    b[2] -= 1;  // Balanced globally, incompatible on two components.
+    const auto bad = apxchol::solve(test::csc(matrix), b, 1.e-8, 5, {}, options);
+    EXPECT_FALSE(bad.converged);
+    EXPECT_GE(bad.residual, 1.e-8);
+}
+
+TEST(SolveRoutes, OneShotChecksOriginalEquationsAfterTwoReductions) {
+    // A path, a star and a stored zero diagonal. Both reductions shorten
+    // the path. The star collapses to an isolated vertex on the first.
+    constexpr int n = 135;
+    std::vector<test::triplet> edges{{134, 134, 0}};
+    auto connect = [&](int i, int j) {
+        edges.insert(edges.end(), {{i, i, 1}, {j, j, 1}, {i, j, -1}, {j, i, -1}});
+    };
+    for (int i = 1; i < 128; ++i) connect(i - 1, i);
+    for (int i = 129; i < 134; ++i) connect(128, i);
+    const auto matrix = test::from_triplets(n, n, edges);
+    std::vector<double> b(n);
+    b[0] = 1;
+    b[127] = -1;
+    b[128] = -5;
+    std::fill(b.begin() + 129, b.begin() + 134, 1.);
+    const auto r = apxchol::solve(test::csc(matrix), b, 1.e-8, 100);
+    ASSERT_TRUE(r.converged);
+    EXPECT_LE(r.iterations, 100);
+    EXPECT_NEAR(r.residual, test::relative_residual(matrix, r.x, b), 1.e-11);
+    EXPECT_NEAR(r.x[0] - r.x[127], 127., 1.e-4);
+    EXPECT_EQ(r.x[134], 0.);
+    for (int i = 129; i < 134; ++i) EXPECT_NEAR(r.x[i] - r.x[128], 1., 1.e-10);
+
+    // A shift at an interior vertex must be retained even when all edges
+    // are unit weight. Dropping it changes the solution by a constant.
+    const auto shifted = with_entry(matrix, 65, 65, 3.);
+    b[65] += 1;
+    const auto s = apxchol::solve(test::csc(shifted), b, 1.e-8, 100);
+    ASSERT_TRUE(s.converged);
+    expect_solution(shifted, b, s);
+    EXPECT_NEAR(s.x[65], 1., 1.e-6);
+}
+#endif
 
 TEST(SolveRoutes, OneShotUsesTheInitialGuess) {
     const auto matrix = operator_matrix();
