@@ -149,9 +149,89 @@ TEST(SolveRoutes, OneShotRecoversIndependentPairsWithoutIterations) {
 
     b[0] += 1;
     b[2] -= 1;  // Balanced globally, incompatible on two components.
+    const apxchol::detail::csc_input input(test::csc(matrix));
+    EXPECT_FALSE(apxchol::detail::network_solve{}.prepare(input, b, 1.e-8));
     const auto bad = apxchol::solve(test::csc(matrix), b, 1.e-8, 5, {}, options);
     EXPECT_FALSE(bad.converged);
     EXPECT_GE(bad.residual, 1.e-8);
+}
+
+TEST(SolveRoutes, OneShotVerifiesNegligibleReducedLoadsBeforePcg) {
+    // Eliminating vertex 0 leaves only the perturbation at two survivors.
+    const auto a = test::grid_laplacian(1, 64);
+    std::vector<double> b(64);
+    b[0] = 1;
+    b[1] = -1;
+    for (double h : {1.e-12, 0x1p-600, std::numeric_limits<double>::denorm_min()}) {
+        b[3] = h;
+        b[7] = -h;
+        const auto r = apxchol::solve(test::csc(a), b, 1.e-8, 1);
+        ASSERT_TRUE(r.converged);
+        EXPECT_EQ(r.iterations, 0);
+        EXPECT_EQ(r.x[0] - r.x[1], 1.);
+        EXPECT_GT(r.residual, 0.);
+        EXPECT_DOUBLE_EQ(r.residual, h);
+    }
+    // Eight individually unscalable currents have a representable relative norm.
+    b[0] = 2;
+    b[1] = -2;
+    const double h = std::numeric_limits<double>::denorm_min();
+    for (int i = 0; i < 8; ++i) b[3 + 4 * i] = i % 2 ? -h : h;
+    EXPECT_EQ(apxchol::solve(test::csc(a), b).residual, h);
+}
+
+TEST(SolveRoutes, OneShotRecoversLeafCurrentsAfterCentering) {
+    // Before centering, the path endpoint is about 128. Adding each leaf
+    // load there loses the same low bit 1024 times at the hub.
+    constexpr int end = 256, leaves = 1024, n = end + 2 + leaves;
+    constexpr double load = 0x1p-11 + 0x1p-48;
+    apxchol::detail::graph g(n);
+    for (int i = 0; i < end; ++i) g.add_edge(i, i + 1, 1.);
+    for (int i = end + 1; i < n - 1; ++i) g.add_edge(0, i, 1.);
+    g.add_edge(end, n - 1, 1.);
+    const auto a = test::from_csc(apxchol::detail::laplacian(g).ref());
+    std::vector<double> b(n);
+    b[0] = 1 - leaves * load;
+    b[end] = -1;
+    std::fill(b.begin() + end + 1, b.end() - 1, load);
+    apxchol::solve_options options;
+    options.num_threads = 1;
+    const auto r = apxchol::solve(test::csc(a), b, 1.e-12, 200, {}, options);
+    EXPECT_TRUE(r.converged);
+    EXPECT_LT(r.residual, 1.e-12);
+    double current = r.x[0] - r.x[1];
+    for (int i = end + 1; i < n - 1; ++i) current += r.x[0] - r.x[i];
+    EXPECT_NEAR(current, b[0], 1.e-12);
+}
+
+TEST(SolveRoutes, OneShotPreservesTheSamplerOnTheReducedClique) {
+    // Three unloaded leaves per vertex reduce away, leaving the clique.
+    constexpr int k = 16, n = 4 * k;
+    apxchol::detail::graph core(k), full(n);
+    for (int i = 0; i < k; ++i)
+        for (int j = 0; j < i; ++j) {
+            core.add_edge(i, j, 1.);
+            full.add_edge(i, j, 1.);
+        }
+    for (int i = k; i < n; ++i) full.add_edge(i, i % k, 1.);
+    const auto a = test::from_csc(apxchol::detail::laplacian(full).ref());
+    const auto s = test::from_csc(apxchol::detail::laplacian(core).ref());
+    std::vector<double> b(n);
+    b[0] = 1;
+    b[6] = -1;
+    apxchol::solve_options options;
+    options.num_threads = 1;
+    for (auto sampler : {apxchol::clique_sampler::gks, apxchol::clique_sampler::trace_cycle}) {
+        options.factor_opts.experimental.sampler = sampler;
+        const auto y = apxchol::solver(test::csc(s), options).solve(std::span(b).first(k), 1.e-8, 1);
+        const auto r = apxchol::solve(test::csc(a), b, 1.e-8, 1, {}, options);
+        ASSERT_EQ(r.iterations, 1);
+        for (int i = 0; i < n; ++i)
+            EXPECT_NEAR(r.x[i] - r.x[0], y.x[i % k] - y.x[0], 1.e-12);
+    }
+    std::vector<double> guess(n);
+    guess[31] = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_THROW(apxchol::solve(test::csc(a), b, 1.e-8, 1, guess, options), std::invalid_argument);
 }
 
 TEST(SolveRoutes, OneShotKeepsOnlySecondPivotEntriesForRecovery) {
@@ -214,6 +294,9 @@ TEST(SolveRoutes, OneShotChecksOriginalEquationsAfterTwoReductions) {
     // A shift at an interior vertex must be retained even when all edges
     // are unit weight. Dropping it changes the solution by a constant.
     const auto shifted = with_entry(matrix, 65, 65, 3.);
+    const auto grounded = apxchol::solve(test::csc(shifted), b, 1.e-8, 100);
+    ASSERT_TRUE(grounded.converged);
+    EXPECT_NEAR(grounded.x[65], 0., 1.e-6);
     b[65] += 1;
     const auto s = apxchol::solve(test::csc(shifted), b, 1.e-8, 100);
     ASSERT_TRUE(s.converged);

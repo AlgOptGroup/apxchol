@@ -3,6 +3,7 @@
 #include "network_layer.h"
 #include "apxchol/detail/dense.h"
 #include "apxchol/solver/detail/cpu_parallel.h"
+#include "apxchol/solver/detail/gpu_scaling.h"
 #include "apxchol/solver/detail/pcg_restart.h"
 #include "apxchol/solver/detail/solver_route.h"
 #include <chrono>
@@ -129,21 +130,47 @@ struct network_solve {
     // thousands of nearly equal potentials. Keep the original, unprojected b.
     double residual(csc_ref<double> a, std::span<const double> b, std::span<const double> x) const {
         const int workers = cpu_spmv_threads(a.n, a.nnz());
+        auto error = [&](node_index j) {
+            current_sum ax;
+            for (auto p = a.ptr[j]; p < a.ptr[j + 1]; ++p)
+                ax.add(x[j] - x[a.idx[p]]);
+            ax.add(-b[j]);
+            return ax.value();
+        };
         std::vector<double> sums(workers);
         #pragma omp parallel if(workers > 1) num_threads(workers)
         {
             const auto [lo, hi] = work_balanced_range(a.ptr, a.n);
             double sq = 0;
             for (auto j = lo; j < hi; ++j) {
-                current_sum ax;
-                for (auto p = a.ptr[j]; p < a.ptr[j + 1]; ++p)
-                    ax.add(x[j] - x[a.idx[p]]);
-                ax.add(-b[j]);
-                sq += ax.value() * ax.value();
+                const double r = error(j);
+                sq += r * r;
             }
             sums[omp_get_thread_num()] = sq;
         }
-        return std::sqrt(std::accumulate(sums.begin(), sums.end(), 0.)) / bnorm;
+        const double squared = std::accumulate(sums.begin(), sums.end(), 0.);
+        if (std::isnormal(squared)) return std::sqrt(squared) / bnorm;
+        // Tiny currents can disappear in a subtraction or when squaring.
+        // Accumulate both potentials separately on this rare path.
+        buffer<double> r(a.n);
+        #pragma omp parallel if(workers > 1) num_threads(workers)
+        {
+            const auto [lo, hi] = work_balanced_range(a.ptr, a.n);
+            for (auto j = lo; j < hi; ++j) {
+                current_sum ax;
+                for (auto p = a.ptr[j]; p < a.ptr[j + 1]; ++p) {
+                    ax.add(x[j]);
+                    ax.add(-x[a.idx[p]]);
+                }
+                ax.add(-b[j]);
+                r[j] = ax.value();
+            }
+        }
+        const const_matrix_ref values(r.data(), a.n);
+        const double largest = vec::max_abs(values);
+        if (!largest || !std::isfinite(largest)) return largest;
+        const double scale = gpu_scaling::pow2_scale(largest);
+        return (gpu_scaling::scaled_norm(values, scale) / bnorm) / scale;
     }
 
     solve_result run(csc_ref<double> a, std::span<const double> b, double tol, int budget,
@@ -154,27 +181,57 @@ struct network_solve {
         auto mid = first.restrict_load(a, b);
         auto low = second.dropped ? second.restrict_load(first.S.ref(), mid) : std::move(mid);
         components.center(low, components.low);
-        const auto gnorm = std::sqrt(vec::squared_norm({low.data(), static_cast<std::int64_t>(low.size())}));
+        const double g2 = vec::squared_norm({low.data(), static_cast<std::int64_t>(low.size())});
+        const double gnorm = std::sqrt(g2);
+        solve_result out, y;
+        auto lift = [&](std::span<const double> u) {
+            if (!second.dropped) return first.lift(a, b, u);
+            return first.lift(a, b, second.lift(first.S.ref(), mid, u));
+        };
+        auto recover = [&](std::span<const double> u, bool inner_done) {
+            auto x = lift(u);
+            components.center(x, components.full);
+            double r = residual(a, b, x);
+            // Adding a small current to a large potential can erase it before
+            // centering. Reconstruct from the centered survivors before
+            // asking PCG for a more accurate solution of the same system.
+            if (inner_done && r >= tol && std::isfinite(r)) {
+                std::vector<double> centered(low.size());
+                for (node_index j = 0; j < a.n; ++j) {
+                    int i = first.id[j];
+                    if (i >= 0 && second.dropped) i = second.id[i];
+                    if (i >= 0) centered[i] = x[j];
+                }
+                auto refined = lift(centered);
+                const double next = residual(a, b, refined);
+                if (next < r) {
+                    x = std::move(refined);
+                    r = next;
+                }
+            }
+            if (out.x.empty() || r < out.residual) {
+                out.x = std::move(x);
+                out.residual = r;
+                out.converged = r < tol;
+            }
+        };
+        // A negligible correction can underflow in the reduced solve.
+        // Verify the recovered zero guess against the original load first.
+        if (gnorm < tol * bnorm) recover(std::vector<double>(low.size()), true);
         // In exact arithmetic recovery leaves zero residual on the pivots and
         // the Schur residual on survivors. Allow 0.1% for recovery roundoff.
-        double inner = gnorm > 0 ? std::min(.999, tol * .999 * (bnorm / gnorm)) : tol;
-        solve_result out, y;
+        double inner = gnorm > tol * bnorm ? tol * .999 * (bnorm / gnorm) : .999;
         auto attempt = [&](int remaining) {
             y = owner.solve(low, inner, remaining, y.x);
             if (!components.low.empty()) components.center(y.x, components.low);
-            if (second.dropped) {
-                const auto z = second.lift(first.S.ref(), mid, y.x);
-                out.x = first.lift(a, b, z);
-            } else {
-                out.x = first.lift(a, b, y.x);
-            }
-            components.center(out.x, components.full);
-            out.residual = residual(a, b, out.x);
-            out.converged = out.residual < tol;
+            recover(y.x, y.converged);
             inner = std::max(inner * .25, std::numeric_limits<double>::min());
             return y.iterations;
         };
-        out.iterations = attempt(budget);
+        // If g2 underflows, ||g||/||b|| is below 2^-160 by the bound in
+        // prepare(). A failed check then reflects recovery roundoff. Solving
+        // the scaled correction can underflow when converted back to double.
+        if (!out.converged && std::isnormal(g2)) out.iterations = attempt(budget);
         pcg_continue(out.iterations, budget, [&](auto progress, auto remaining) {
             return pcg_restart(y.converged, out.converged, out.residual, progress, remaining);
         }, attempt);
