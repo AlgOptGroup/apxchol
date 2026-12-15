@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased (since v0.2.2)
+## Unreleased (since v1.0.0)
+
+Full history: <https://github.com/AlgOptGroup/apxchol/compare/v1.0.0...main>
+
+## 1.0.0
 
 ### Solver and factorization
 - CPU factorization now uses the same lower-triangle coefficients as the solve when deciding whether a component is grounded.
@@ -21,6 +25,7 @@
 - CUDA 16- and 32-column panels read the triangular solve's intermediate values with fewer memory requests: each thread now owns adjacent columns and fetches four of them per load. On an RTX 4090, over 27 benchmark and IPM matrices, a 32-column panel takes 0.66 to 1.00 of the previous time (median 0.92): 0.66 on com-Orkut, 0.70 on coAuthorsDBLP, 0.73 on coPapersDBLP and 0.87 to 1.00 on grids. Results are unchanged.
 - CUDA 32-column panels give each thread 4 columns instead of 8, so a multiprocessor now runs 2 thread blocks where it ran 1. On an RTX 4090, over 27 benchmark and IPM matrices, a 32-column panel takes 0.89 to 1.04 of the previous time (median 0.96, mean of two runs). Identical builds differ by up to 5% between runs. The largest gains are 0.89 on com-LiveJournal, 0.92 on kron_g500-logn16 and 0.93 on com-Orkut. Solutions of 32-column panels can differ in the last digits and iteration counts by a few. Solves of fewer columns are unchanged. Each factor keeps two more triangular-solve plans on the device, 2 to 356 MiB on these matrices. Factors whose long rows would more than double a panel's workspace split those rows into longer pieces, so as many panels run at once as before.
 - CUDA 32-column panels are faster on graphs with long rows. Each warp multiplies one operator row for all 32 columns at once, except FP64 operators with 32 lanes per row, which keep the eight-column passes. The triangular solve splits rows longer than 128 entries across several warps. On an RTX 4090, over 27 benchmark and IPM matrices, a 32-column panel takes 0.54 to 1.00 of the previous time (median 0.85): 0.54 on com-LiveJournal, 0.61 on coPapersDBLP, 0.65 on a Kronecker graph and 0.85 to 1.00 on grids. Single right-hand-side solves are unchanged. Solutions can differ from earlier versions in the last digits.
+- A CUDA solve with more than 32 columns runs up to four 32-column panels at once, on solver copies that share the factor and operator. The number of panels depends on free device memory, and results are bit-identical to solving the panels one at a time. On an RTX 4090, over 27 benchmark and IPM matrices, a solve with 256 columns, or 64 columns on matrices above 5 million rows, takes 0.67 to 1.03 of the previous time (median 0.90). Grids from 8 million rows gain nothing, because a second panel does not fit in device memory.
 - Eligible 32-column CUDA SDDM solves without an initial guess can alternate the stored factor with diagonal and paired blocks for their first 15 iterations. This can change solution bits and iteration counts. Each call needs additional device workspace, about 2.7 GiB for 707,883 rows, plus about 19 MiB for a cached operator plan. Unsupported inputs or insufficient memory keep ordinary CUDA PCG. Original-system residual checks and the requested iteration limit still govern convergence.
 - Eligible 32-column CUDA solves can reuse sums for repeated −1 off-diagonal entries across matrix rows. An additional plan is built on first use and shared by solver copies, with extra host work and device memory. Rejected inputs can still incur a scan and sort on first use. Using the plan changes addition order, so solution bits and iteration counts can change. Reloaded solvers may select a different multiply path when available device memory differs.
 - CUDA setup spends less host time per elimination round, with unchanged factors. Each round reads device counts back about 7 times instead of about 18, keeps its buffers of up to 16 MiB for the next round instead of allocating and freeing them, and launches fewer kernels. On an RTX 4090, over 12 benchmark and IPM matrices, the median setup per round takes 0.87 (GKS) and 0.81 (trace-cycle) of the previous time, measured before the dense block below, and trace-cycle setup plus a batched solve becomes faster than GKS from 12 instead of 16 columns on the median matrix.
@@ -100,7 +105,7 @@
 - Breaking: Python `solve`, `factorize` and `Solver.from_csc` reject a Boolean matrix. Convert a graph pattern with `as_operator` first, which still accepts Boolean input.
 - The CLI solves an `n` by `k` `--rhs` file as one batch, writes an `n` by `k` solution with `-o`, and logs iterations and residuals per column.
 - The v1 API compatibility scope is documented.
-- Breaking: from 1.0, the installed CMake package accepts any version request with the same major version (0.x stays minor-scoped), and the shared core library's soname now carries `major.minor` (`libapxchol_core.so.0.3` for this version).
+- Breaking: from 1.0, the installed CMake package accepts equal or older version requests within the same major version (0.x stays minor-scoped), and the shared core library's soname now carries `major.minor` (`libapxchol_core.so.1.0` at 1.0).
 - The partitioner and eliminator extension interfaces are experimental in 1.x and may change in minor releases.
 - Breaking: research controls (`omp_threshold`, `min_is_fraction`, `parallel_residual_threshold`, `exact_core_max_h`, `double_cycle_min_h`, `cpu_schedule`) move to `factor_options::experimental`, outside the 1.x compatibility promise, and leave the CLI, Python and MATLAB/Octave.
 - Breaking: `partitioner`, `partition` (`degree_quantile`, `degree_multiplier`) and `sampler` move to `factor_options::experimental`, outside the 1.x compatibility promise. The stable factorization options are now `seed`, `factor_storage`, `drop_tolerance`, `positive_offdiag_tolerance` and `verbose`.
@@ -112,14 +117,14 @@
 - Breaking: unset `degree_quantile`, `parallel_residual_threshold` and `exact_core_max_h` are `std::nullopt` instead of -1 or `SIZE_MAX`, and the sentinel constants and resolvers such as `exact_core_by_route` and `degree_quantile_or_host_default` are removed.
 - Breaking: CLI `--is` is removed, `--factor-drop` and `--maxiter` are renamed `--drop-tolerance` and `--max-iter`, and `--factor-storage` accepts names only.
 - Python and MATLAB/Octave accept the same stable setup options.
-- Python wheels for CPython 3.11+ on Linux and macOS arm64 (GPU wheels select the backend at runtime), standalone CLI archives, and MATLAB/Octave batched solves with save/load.
+- New `solve_options::num_threads` (CLI `--threads`, `num_threads` in Python and MATLAB/Octave) caps the CPU threads of a solver's setup and solves. Zero uses the caller's OpenMP setting.
+- Python wheels for CPython 3.11+ and PyPy 3.11 on Linux and macOS arm64 (GPU wheels select the backend at runtime), standalone CLI archives, and MATLAB/Octave batched solves with save/load.
 - Wheels declare a `License-Expression` that matches their contents (BSD-3-Clause and Apache-2.0 WITH LLVM-exception; Linux CUDA wheels add the NVIDIA CUDA EULA and ship its text) and take the root LICENSE at build time; minimum scikit-build-core is 0.12.
 - Relicensed from BSD-4-Clause to BSD-3-Clause.
 - Breaking: `solver::solve()` and `solver::apply()` are non-const because they use the solver's workspace; concurrent non-const calls on one solver are not allowed.
 
 ### Benchmarks
 - The benchmark harness checks every result against the original system's residual and reports setup, solve and memory separately.
-- Published results now come from CSCS Daint; laptop results are archived.
 - GPU memory is now this process's NVML usage above its post-context baseline, measured the same way for apxchol, AMGCL and Hypre, with a new `setup_vram_mb` column; other compute processes are reported separately and flagged as shared.
 - The benchmark builds on macOS with a Metal route for apxchol (`--device metal`), with Metal warm-up excluded from setup and the factor-drop statistics in `--report-fill`.
 - Adapting singular or disconnected Laplacians for solvers that cannot take them (component discovery, Dirichlet pins, component splitting) is charged only to those solvers, runs in parallel and is reported within setup as a new `adapt_s` column. apxchol and Laplacians.jl AC take components natively and pay none.
@@ -147,6 +152,6 @@
 - The CLI rejects an empty matrix and RHS files with no rows or columns with an error (exit 2); it used to crash.
 - Breaking: saving a solver replaces an existing file instead of refusing. It writes `<path>.tmp`, flushes it, renames it into place and syncs the directory, so readers never see a partial archive and the new file survives a power loss, and the new file gets the usual umask permissions (for example 0644) instead of always 0600.
 
-Full history: <https://github.com/AlgOptGroup/apxchol/compare/v0.2.2...main>
+Full history: <https://github.com/AlgOptGroup/apxchol/compare/v0.2.2...v1.0.0>
 
 0.1.0–0.2.0 were published before the public history was squashed and have no source tag.

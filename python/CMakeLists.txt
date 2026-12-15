@@ -19,6 +19,7 @@ endif()
 install(TARGETS _apxchol LIBRARY DESTINATION apxchol)
 
 if (SKBUILD)
+    install(FILES "${APX_ROOT}/CITATION.cff" DESTINATION apxchol)
     install(FILES "${APX_ROOT}/LICENSE" DESTINATION "${SKBUILD_METADATA_DIR}/licenses")
 
     execute_process(COMMAND "${Python_EXECUTABLE}" -c [=[
