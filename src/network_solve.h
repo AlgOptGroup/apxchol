@@ -6,7 +6,6 @@
 #include "apxchol/solver/detail/gpu_scaling.h"
 #include "apxchol/solver/detail/pcg_restart.h"
 #include "apxchol/solver/detail/solver_route.h"
-#include <chrono>
 #include <limits>
 #include <omp.h>
 
@@ -174,21 +173,22 @@ struct network_solve {
     }
 
     solve_result run(csc_ref<double> a, std::span<const double> b, double tol, int budget,
-                     const solve_options& opts) {
-        auto owner = solver_access::make(last().S.ref(), opts);
-        last().S.clear();
-        const auto start = std::chrono::steady_clock::now();
+                     solver& owner, checkpoint* timings) {
+        checkpoint::interval solve(timings, "pcg");
+        if (timings) timings->descend("pcg");
         auto mid = first.restrict_load(a, b);
         auto low = second.dropped ? second.restrict_load(first.S.ref(), mid) : std::move(mid);
         components.center(low, components.low);
         const double g2 = vec::squared_norm({low.data(), static_cast<std::int64_t>(low.size())});
         const double gnorm = std::sqrt(g2);
+        if (timings) { (*timings)("restrict_load"); timings->ascend(); }
         solve_result out, y;
         auto lift = [&](std::span<const double> u) {
             if (!second.dropped) return first.lift(a, b, u);
             return first.lift(a, b, second.lift(first.S.ref(), mid, u));
         };
         auto recover = [&](std::span<const double> u, bool inner_done) {
+            if (timings) { timings->descend("pcg"); timings->tick(); }
             auto x = lift(u);
             components.center(x, components.full);
             double r = residual(a, b, x);
@@ -214,6 +214,7 @@ struct network_solve {
                 out.residual = r;
                 out.converged = r < tol;
             }
+            if (timings) { (*timings)("recover_and_verify"); timings->ascend(); }
         };
         // A negligible correction can underflow in the reduced solve.
         // Verify the recovered zero guess against the original load first.
@@ -235,8 +236,7 @@ struct network_solve {
         pcg_continue(out.iterations, budget, [&](auto progress, auto remaining) {
             return pcg_restart(y.converged, out.converged, out.residual, progress, remaining);
         }, attempt);
-        out.solve_seconds = std::chrono::duration<double>(
-            std::chrono::steady_clock::now() - start).count();
+        out.solve_seconds = solve.finish();
         return out;
     }
 };

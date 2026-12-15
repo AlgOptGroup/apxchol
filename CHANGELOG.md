@@ -3,7 +3,7 @@
 ## Unreleased (since v0.2.2)
 
 ### Solver and factorization
-- In CPU-only builds with 32-bit indices, the one-shot C++ solve can eliminate low-degree vertices of a unit-weight Laplacian before PCG. It uses the requested sampler on the smaller system. The solver checks the recovered solution against the original equations, even when no PCG steps are needed.
+- In CPU-only builds with 32-bit indices, the one-shot C++ solve and the CLI with one right-hand side can eliminate low-degree vertices of a unit-weight Laplacian before PCG. The solver keeps the selected sampler and checks the recovered solution against the original equations, even when no PCG steps are needed. An initial guess disables this reduction.
 - CPU factorization now uses the same lower-triangle coefficients as the solve when deciding whether a component is grounded.
 - M-matrix lumping and factor adoption sum the same lower-triangle coefficients as the factorization. A factor built from an operator with triangles that differ within tolerance is now accepted for that operator, and a tolerated asymmetry in a lumped positive entry no longer marks a Laplacian as grounded.
 - New experimental trace-cycle clique sampler (`factor_options::experimental.sampler`) on CPU, CUDA and Metal. GKS stays the default. Metal setup builds trace-cycle factors on the device without the exact-core rule. On an M1 Max, Metal builds trace-cycle factors 1.1 to 1.7 times slower than GKS factors, but setup plus batched solve is faster than with a Metal-built GKS factor from 8 right-hand sides on 10 of 12 test matrices. A trace-cycle factor built on the CPU reaches that only from 32 right-hand sides.

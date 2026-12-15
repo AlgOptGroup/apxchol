@@ -221,6 +221,8 @@ TEST(SolveRoutes, OneShotPreservesTheSamplerOnTheReducedClique) {
     b[6] = -1;
     apxchol::solve_options options;
     options.num_threads = 1;
+    const apxchol::detail::csc_input input(test::csc(a));
+    apxchol::detail::checkpoint timings;
     for (auto sampler : {apxchol::clique_sampler::gks, apxchol::clique_sampler::trace_cycle}) {
         options.factor_opts.experimental.sampler = sampler;
         const auto y = apxchol::solver(test::csc(s), options).solve(std::span(b).first(k), 1.e-8, 1);
@@ -228,6 +230,17 @@ TEST(SolveRoutes, OneShotPreservesTheSamplerOnTheReducedClique) {
         ASSERT_EQ(r.iterations, 1);
         for (int i = 0; i < n; ++i)
             EXPECT_NEAR(r.x[i] - r.x[0], y.x[i % k] - y.x[0], 1.e-12);
+
+        // The profiled CLI path includes recovery once, even after a short solve.
+        const double before = timings.total("pcg");
+        const auto profiled = apxchol::detail::solver_access::solve_once(
+            input, b, 1.e-8, 1, {}, options, &timings);
+        EXPECT_EQ(profiled.x, r.x);
+        EXPECT_EQ(profiled.residual, r.residual);
+        EXPECT_NEAR(timings.total("pcg") - before, profiled.solve_seconds, 1.e-12);
+        EXPECT_GT(timings.total("pcg.recover_and_verify"), 0.);
+        EXPECT_GT(timings.total("pcg.exit_check"), 0.);
+        EXPECT_GT(timings.total("setup.network_reduction"), 0.);
     }
     std::vector<double> guess(n);
     guess[31] = std::numeric_limits<double>::quiet_NaN();
