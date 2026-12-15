@@ -299,10 +299,17 @@ Copies on 1 GPU solve concurrently without storing the factor again. They share
 that GPU's compute and memory bandwidth.
 
 To solve many right-hand sides from a single thread, pass them to `solve(B)` as the
-columns of one matrix; the batched solver shares work between columns. On
-CPU, a call with at least as many 8-column panels as threads (64 columns for
-8 threads) runs the panels at once, one single-threaded worker per thread.
-Each worker holds its own panel workspace during the call.
+columns of one matrix. The batched solver shares work between columns.
+
+On CPU, set `num_threads` to at least 2 and at most the number of columns
+divided by 8 to run panels concurrently. For example, with 64 columns and
+8 threads, the solver can run all 8 panels at once. With `num_threads=0`,
+the solver uses the caller's OpenMP thread limit. With 1 thread, it solves
+panels in sequence.
+
+Each worker needs about 48 bytes per row for each of its 8 columns.
+For `T` concurrent workers, budget about `T × 8 × rows × 48` bytes for
+panel workspaces in addition to the input and output matrices.
 
 Python releases the GIL during native setup, solve and preconditioner calls.
 Keep input arrays unchanged until the call returns.
