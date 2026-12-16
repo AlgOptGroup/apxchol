@@ -204,18 +204,50 @@ TEST(SolveRoutes, OneShotRecoversLeafCurrentsAfterCentering) {
     EXPECT_NEAR(current, b[0], 1.e-12);
 }
 
+static test::sparse_matrix clique_with_leaves(int k, int leaves_per_vertex) {
+    const int n = k * (1 + leaves_per_vertex);
+    apxchol::detail::graph g(n);
+    for (int i = 0; i < k; ++i)
+        for (int j = 0; j < i; ++j) g.add_edge(i, j, 1.);
+    for (int i = k; i < n; ++i) g.add_edge(i, i % k, 1.);
+    return test::from_csc(apxchol::detail::laplacian(g).ref());
+}
+
+TEST(SolveRoutes, OneShotChecksLeafCurrentAtTolerance) {
+    const auto a = clique_with_leaves(16, 3);
+    // Divert a small part of the leaf load to vertex 1. The zero guess
+    // misses tolerance only if the low bit of the leaf current is counted.
+    constexpr double load = 1.1616, tol = 1.e-8;
+    std::vector<double> b(a.rows);
+    b[16] = load;
+    b[0] = load * tol - load;
+    b[1] = -(b[0] + load);
+    const auto r = apxchol::solve(test::csc(a), b, tol);
+    ASSERT_TRUE(r.converged);
+    EXPECT_GT(r.iterations, 0);
+    EXPECT_LT(test::relative_residual(a, r.x, b), tol);
+}
+
+TEST(SolveRoutes, OneShotReportsLeafErrorWithTinyUnrelatedLoad) {
+    const auto a = clique_with_leaves(16, 3);
+    std::vector<double> b(a.rows);
+    b[16] = 1.1616;
+    b[0] = -b[16];
+    b[1] = 1.e-100;
+    b[2] = -b[1];
+    const auto r = apxchol::solve(test::csc(a), b);
+    ASSERT_TRUE(r.converged);
+    EXPECT_EQ(r.iterations, 0);
+    // Centering leaves opposite errors of 2^-53 at the leaf and its parent.
+    // The tiny pair has a normal squared norm but negligible relative weight.
+    EXPECT_DOUBLE_EQ(r.residual, 0x1p-53 / b[16]);
+}
+
 TEST(SolveRoutes, OneShotPreservesTheSamplerOnTheReducedClique) {
     // Three unloaded leaves per vertex reduce away, leaving the clique.
     constexpr int k = 16, n = 4 * k;
-    apxchol::detail::graph core(k), full(n);
-    for (int i = 0; i < k; ++i)
-        for (int j = 0; j < i; ++j) {
-            core.add_edge(i, j, 1.);
-            full.add_edge(i, j, 1.);
-        }
-    for (int i = k; i < n; ++i) full.add_edge(i, i % k, 1.);
-    const auto a = test::from_csc(apxchol::detail::laplacian(full).ref());
-    const auto s = test::from_csc(apxchol::detail::laplacian(core).ref());
+    const auto a = clique_with_leaves(k, 3);
+    const auto s = clique_with_leaves(k, 0);
     std::vector<double> b(n);
     b[0] = 1;
     b[6] = -1;

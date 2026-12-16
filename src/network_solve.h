@@ -125,14 +125,18 @@ struct network_solve {
 
     network_layer& last() { return second.dropped ? second : first; }
 
-    // Sum currents rather than subtract a large diagonal product from
-    // thousands of nearly equal potentials. Keep the original, unprojected b.
+    // Verify against the original, unprojected load. A rounded edge difference
+    // can lose the entire residual before the compensated sum sees it.
     double residual(csc_ref<double> a, std::span<const double> b, std::span<const double> x) const {
         const int workers = cpu_spmv_threads(a.n, a.nnz());
         auto error = [&](node_index j) {
             current_sum ax;
-            for (auto p = a.ptr[j]; p < a.ptr[j + 1]; ++p)
-                ax.add(x[j] - x[a.idx[p]]);
+            for (auto p = a.ptr[j]; p < a.ptr[j + 1]; ++p) {
+                const auto i = a.idx[p];
+                if (i == j) continue;
+                ax.add(x[j]);
+                ax.add(-x[i]);
+            }
             ax.add(-b[j]);
             return ax.value();
         };
@@ -149,21 +153,12 @@ struct network_solve {
         }
         const double squared = std::accumulate(sums.begin(), sums.end(), 0.);
         if (std::isnormal(squared)) return std::sqrt(squared) / bnorm;
-        // Tiny currents can disappear in a subtraction or when squaring.
-        // Accumulate both potentials separately on this rare path.
+        // Recover the norm when squaring underflows or overflows.
         buffer<double> r(a.n);
         #pragma omp parallel if(workers > 1) num_threads(workers)
         {
             const auto [lo, hi] = work_balanced_range(a.ptr, a.n);
-            for (auto j = lo; j < hi; ++j) {
-                current_sum ax;
-                for (auto p = a.ptr[j]; p < a.ptr[j + 1]; ++p) {
-                    ax.add(x[j]);
-                    ax.add(-x[a.idx[p]]);
-                }
-                ax.add(-b[j]);
-                r[j] = ax.value();
-            }
+            for (auto j = lo; j < hi; ++j) r[j] = error(j);
         }
         const const_matrix_ref values(r.data(), a.n);
         const double largest = vec::max_abs(values);
