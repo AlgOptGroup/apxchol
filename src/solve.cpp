@@ -28,11 +28,14 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <type_traits>
 #include <variant>
 #include <omp.h>
 #if defined(APXCHOL_USE_METAL)
 #include "metal_device.h"
 #include "metal_setup_options.h"
+#elif !defined(APXCHOL_USE_CUDA) && !defined(APXCHOL_64BIT_EDGE_INDICES)
+#include "network_solve.h"
 #endif
 
 namespace apxchol {
@@ -1651,31 +1654,68 @@ double solver::setup_seconds() const { return impl_->setup_seconds; }
 
 namespace {
 
-template<class Index>
-solve_result solve_once(basic_csc_view<Index> A, std::span<const double> b,
-                        std::optional<double> tol, std::optional<int> max_iter,
-                        std::span<const double> x0, const solve_options& opts) {
+template<class Matrix>
+solve_result solve_once_impl(Matrix A, std::span<const double> b,
+                             std::optional<double> tol, std::optional<int> max_iter,
+                             std::span<const double> x0, const solve_options& opts,
+                             detail::checkpoint* timings = nullptr) {
     // Reject invalid limits and lengths before paying for setup.
-    resolve_solve_parameters(tol, max_iter);
+    const auto [target, budget] = resolve_solve_parameters(tol, max_iter);
     check_rhs_length(b, A.n);
     if (!x0.empty() && std::cmp_not_equal(x0.size(), A.n))
         throw std::invalid_argument("apxchol: initial guess length does not match the operator");
-    solver owner(A, opts);
-    return owner.solve(b, tol, max_iter, x0);
+    // The enclosing interval also covers a rejected reduction and its cleanup.
+    detail::checkpoint::interval setup(timings, "setup");
+    detail::validate_solve_options(opts);
+    const detail::thread_budget threads(opts.num_threads);
+    std::optional<detail::csc_input> checked;
+    detail::csc_ref<double> input;
+    if constexpr (std::is_same_v<Matrix, detail::csc_ref<double>>)
+        input = A;
+    else
+        input = checked.emplace(A);
+#if !defined(APXCHOL_USE_METAL) && !defined(APXCHOL_USE_CUDA) && !defined(APXCHOL_64BIT_EDGE_INDICES)
+    if (A.n >= 64 && x0.empty() && budget > 0 && target >= 1.e-12 && target < 1 &&
+        opts.backend != solve_backend::gpu) {
+        detail::network_solve plan;
+        if (timings) { timings->descend("setup"); timings->tick(); }
+        const bool reduced = plan.prepare(input, b, target);
+        if (timings) {
+            (*timings)(reduced ? "network_reduction" : "network_check");
+            timings->ascend();
+        }
+        if (reduced) {
+            auto owner = detail::solver_access::make(plan.last().S.ref(), opts, timings);
+            plan.last().S.clear();
+            setup.finish();
+            return plan.run(input, b, target, budget, owner, timings);
+        }
+    }
+#endif
+    auto owner = detail::solver_access::make(input, opts, timings);
+    checked.reset(); // Release any converted indices before PCG.
+    setup.finish();
+    return owner.solve(b, target, budget, x0);
 }
 
 } // namespace
 
+solve_result detail::solver_access::solve_once(csc_ref<double> A, std::span<const double> b,
+                                               double tol, int max_iter, std::span<const double> x0,
+                                               const solve_options& opts, checkpoint* timings) {
+    return solve_once_impl(A, b, tol, max_iter, x0, opts, timings);
+}
+
 solve_result solve(csc_view A, std::span<const double> b, std::optional<double> tol,
                    std::optional<int> max_iter, std::span<const double> x0,
                    const solve_options& opts) {
-    return solve_once(A, b, tol, max_iter, x0, opts);
+    return solve_once_impl(A, b, tol, max_iter, x0, opts);
 }
 
 solve_result solve(csc_view64 A, std::span<const double> b, std::optional<double> tol,
                    std::optional<int> max_iter, std::span<const double> x0,
                    const solve_options& opts) {
-    return solve_once(A, b, tol, max_iter, x0, opts);
+    return solve_once_impl(A, b, tol, max_iter, x0, opts);
 }
 
 } // namespace apxchol

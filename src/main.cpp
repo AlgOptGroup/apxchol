@@ -104,13 +104,6 @@ dense_file read_dense_body(std::istream& f, const fast_matrix_market::matrix_mar
     return out;
 }
 
-// -v attaches the internal timing tree, which is printed after the solve.
-solver make_solver(const detail::csc_matrix<double>& L, const run_config& cfg,
-                   detail::checkpoint& timings) {
-    return detail::solver_access::make(L, cfg.solve_opts,
-                                       cfg.solve_opts.factor_opts.verbose ? &timings : nullptr);
-}
-
 // The --x0 file must have the RHS's shape. The header is checked before the
 // body: the reader divides by the row count.
 std::optional<dense_file> read_initial_guess(const run_config& cfg, std::int64_t rows,
@@ -132,7 +125,8 @@ int solve_batch(const detail::csc_matrix<double>& L, const dense_file& B,
     detail::checkpoint timings;
     run_config batch_cfg = cfg;
     detail::choose_sampler(batch_cfg.solve_opts, B.cols);
-    solver owner = make_solver(L, batch_cfg, timings);
+    solver owner = detail::solver_access::make(
+        L, batch_cfg.solve_opts, cfg.solve_opts.factor_opts.verbose ? &timings : nullptr);
     dense_file X{B.rows, B.cols, std::vector<double>(B.values.size())};
     const auto res = owner.solve(const_matrix_view{B.values.data(), B.rows, B.cols, B.rows},
                                  matrix_view{X.values.data(), X.rows, X.cols, X.rows},
@@ -238,9 +232,9 @@ int main(int argc, char* argv[]) try {
 
     const auto X0 = read_initial_guess(cfg, n, 1);
     detail::checkpoint timings;
-    solver owner = make_solver(L, cfg, timings);
-    const auto res = owner.solve(b, cfg.tol, cfg.max_iter,
-                                 X0 ? std::span<const double>(X0->values) : std::span<const double>());
+    const auto res = detail::solver_access::solve_once(
+        L, b, cfg.tol, cfg.max_iter, X0 ? std::span<const double>(X0->values) : std::span<const double>(),
+        cfg.solve_opts, cfg.solve_opts.factor_opts.verbose ? &timings : nullptr);
 
     spdlog::info("backend:    {}", res.backend == solve_backend::gpu ? "gpu" : "cpu");
     spdlog::info("iterations: {}", res.iterations);

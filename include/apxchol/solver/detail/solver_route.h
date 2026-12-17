@@ -37,6 +37,10 @@ struct solver_access {
     // outlive the solver, and copies start without one.
     static solver make(csc_ref<double> A, const solve_options& opts,
                        checkpoint* timings = nullptr);
+    // The CLI already owns a checked matrix in the library's index widths.
+    static solve_result solve_once(csc_ref<double> A, std::span<const double> b,
+                                   double tol, int max_iter, std::span<const double> x0,
+                                   const solve_options& opts, checkpoint* timings);
     // A solver adopting F for an operator in the library's own storage.
     static solver make(csc_ref<double> A, factorization F, const solve_options& opts);
     // Public-view validation and temporary input storage belong to the same
