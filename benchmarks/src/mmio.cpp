@@ -391,8 +391,8 @@ MtxResult load_mtx_as_adjacency(const std::string& path) {
             const char* q = scan_int(s, lim, i);
             if (q) q = scan_int(q, lim, j);
             if (!q) break;
-            --i; --j;
-            if (i != j && i >= 0 && i < n && j >= 0 && j < n) {
+            if (i != j && i >= 1 && i <= n && j >= 1 && j <= n) {
+                --i; --j;
                 ++deg[static_cast<size_t>(i)];
                 if (h.symmetric) ++deg[static_cast<size_t>(j)];
             }
@@ -419,6 +419,8 @@ MtxResult load_mtx_as_adjacency(const std::string& path) {
         if (!h.pattern) (void)scan_double(q, lim, w);
         p = (lim < e) ? lim + 1 : e;
 
+        if (i < 1 || i > n || j < 1 || j > n)
+            throw std::runtime_error("Entry outside the matrix in " + path);
         --i; --j; // 1-indexed to 0-indexed
 
         if (i == j) continue; // skip diagonal (we build Laplacian from adjacency)
@@ -464,6 +466,8 @@ MtxOperator load_mtx_as_operator(const std::string& path) {
             throw std::runtime_error("Bad entry line in " + path);
         p = (lim < e) ? lim + 1 : e;
 
+        if (i < 1 || i > n || j < 1 || j > n)
+            throw std::runtime_error("Entry outside the matrix in " + path);
         --i; --j; // 1-indexed to 0-indexed
 
         // Published value, sign and all — including the diagonal, which is the
