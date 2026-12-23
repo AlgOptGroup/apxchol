@@ -16,10 +16,11 @@ std::string write_matrix(const std::string& entry) {
 
 template <class Load>
 bool rejects(Load load, const std::string& entry) {
+    const std::string path = write_matrix(entry);
     try {
-        load(write_matrix(entry));
+        load(path);
     } catch (const std::runtime_error& error) {
-        return std::string(error.what()).find("outside the matrix") != std::string::npos;
+        return error.what() == "Entry outside the matrix in " + path;
     }
     return false;
 }
