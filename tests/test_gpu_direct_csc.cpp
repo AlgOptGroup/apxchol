@@ -230,6 +230,12 @@ TEST(GpuDirectCsc, InitialArraysMatchHostBuilderIncludingRoundingAndSignedZero) 
     const viewed tolerated(asymmetric);
     EXPECT_EQ(tolerated.op.lumped(), 0);
     fixtures.push_back(asymmetric); // Tolerated asymmetry still uses LOWER weights twice.
+    // Zero row sums by the lower triangle. The tolerated upper entry must not
+    // ground the component.
+    auto ungrounded = make_matrix(2, {{0,1,1.0}});
+    set_entry(ungrounded, 0,1, -(1.0 - 5e-11));
+    EXPECT_EQ(host_snapshot(ungrounded).excess, std::vector<double>(2, 0.0));
+    fixtures.push_back(ungrounded);
     auto signed_zero = make_matrix(3, {{0,1,-0.0}}, 1.0);
     set_entry(signed_zero, 1,0, +0.0); set_entry(signed_zero, 0,1, -0.0);
     fixtures.push_back(signed_zero);
@@ -254,8 +260,9 @@ TEST(GpuDirectCsc, InitialArraysMatchHostBuilderIncludingRoundingAndSignedZero) 
             }
         }
     }
+    // Both endpoints of an asymmetric pair subtract its lower value.
     const auto asymmetry = host_snapshot(asymmetric);
-    EXPECT_NE(std::bit_cast<std::uint64_t>(asymmetry.excess[0]),
+    EXPECT_EQ(std::bit_cast<std::uint64_t>(asymmetry.excess[0]),
               std::bit_cast<std::uint64_t>(asymmetry.excess[1]));
     const auto zeros = host_snapshot(signed_zero);
     ASSERT_EQ(zeros.incidences.size(), 2u);
