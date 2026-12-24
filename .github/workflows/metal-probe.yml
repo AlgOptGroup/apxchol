@@ -1,0 +1,22 @@
+name: Metal compile probe
+on:
+  push:
+    branches: [claude/metal-flake-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash metal-probe/run.sh 1500
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: metal-probe-${{ matrix.copy }}
+          path: metal-probe/out
