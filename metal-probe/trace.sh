@@ -16,6 +16,4 @@ for size in 3 10 13 16 20 25 30 3 20; do
 done | tee out/trace.txt
 log show --start "$began" --style compact --info --debug --predicate '(process == "timed" AND (eventMessage CONTAINS "imeout" OR sender CONTAINS "Paravirt")) OR (process == "kernel" AND (eventMessage CONTAINS[c] "gpu" OR sender CONTAINS[c] "gpu"))' > out/system.log 2>&1
 for f in $(ls -t /Library/Logs/DiagnosticReports/*.gpuRestart 2>/dev/null | head -4); do cp $f out/; done
-# Guest kernel, for reading the watchdog
-k=$(find /System/Volumes/Preboot -name kernelcache 2>/dev/null | head -1); sudo -n cp "$k" out/kernelcache.im4p && sudo chmod 644 out/kernelcache.im4p; ls -la out
 exit 0

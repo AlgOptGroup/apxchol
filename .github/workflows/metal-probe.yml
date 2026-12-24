@@ -14,9 +14,10 @@ jobs:
         os: [macos-15, macos-26]
     steps:
       - uses: actions/checkout@v4
-      - run: bash metal-probe/trace.sh
+      - run: bash metal-probe/sysdiag.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: metal-probe-${{ matrix.os }}
           path: metal-probe/out
+          retention-days: 1
