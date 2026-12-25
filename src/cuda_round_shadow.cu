@@ -1387,9 +1387,13 @@ __global__ void csc_initial_counts_excess(
         if (!isfinite(value)) atomicOr(status, 1u);
         if (idx[k] == v) diag = value;
         else {
-            // Exact original-column order, before pool rounding or lower-value
-            // substitution. Explicit operations exclude an FMA/reassociation.
-            degree = __dadd_rn(degree, -value);
+            // The lower-triangle values the graph and the solve use, in column
+            // order and before pool rounding. A missing partner is reported by
+            // csc_initial_incidences_warp. Explicit operations exclude an
+            // FMA/reassociation.
+            bool paired = true;
+            degree = __dadd_rn(degree, -canonical_lower_value(
+                ptr, idx, values, v, idx[k], k, paired));
             ++count;
         }
     }

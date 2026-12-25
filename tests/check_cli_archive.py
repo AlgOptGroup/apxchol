@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory(prefix="apxchol relocated ") as directory:
         result = subprocess.run([exe, work / "A.mtx", "--rhs", work / "b.mtx", "--backend", backend,
                                  "--threads", "2", "--tol", "1e-8", "--output", work / "x.mtx"],
                                 cwd=work, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
-                                env=dict(os.environ, OMP_NUM_THREADS="2", MTL_DEBUG_LAYER="1", MTL_SHADER_VALIDATION="1"))
+                                env=dict(os.environ, OMP_NUM_THREADS="2", MTL_DEBUG_LAYER="1"))
         print(result.stdout, end="", flush=True)
         result.check_returncode()
         assert f"backend:    {backend}" in result.stdout

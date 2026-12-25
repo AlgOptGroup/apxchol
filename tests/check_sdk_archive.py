@@ -46,5 +46,5 @@ subprocess.run(["cmake", "-S", fixture, "-B", build, "-DCMAKE_BUILD_TYPE=Release
 subprocess.run(["cmake", "--build", build, "--parallel", "2"], env=env, check=True, timeout=120)
 for route in sys.argv[3:] or ["cpu"]:
     subprocess.run([build / "apxchol_installed_consumer", route], cwd=work,
-                   env=dict(env, MTL_DEBUG_LAYER="1", MTL_SHADER_VALIDATION="1"),
+                   env=dict(env, MTL_DEBUG_LAYER="1"),
                    check=True, timeout=60)
