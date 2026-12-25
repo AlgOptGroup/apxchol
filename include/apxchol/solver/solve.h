@@ -158,6 +158,9 @@ private:
 /// Solve Ax = b once with tol, max_iter and the initial guess x0 as in solver::solve.
 /// Without x0, CPU-only builds with 32-bit indices can eliminate vertices
 /// with at most five neighbors from a Laplacian before factorizing the smaller system.
+/// This needs edge weights in [2^-32, 2^32], diagonal entries exactly equal to
+/// their edge weights summed in row order, enough such vertices and no expected
+/// growth. Other inputs use the full matrix.
 /// Recovery can satisfy the tolerance without any PCG iterations. The solver
 /// checks the returned solution against the original A and b.
 /// Automatic selects GPU when the compiled backend is available and compatible,
