@@ -209,6 +209,14 @@ if (APXCHOL_BUILD_CLI)
         "solution written to" --backend cpu -o "${CMAKE_CURRENT_BINARY_DIR}/cli-solution.mtx")
     # -v prints the internal timing tree.
     apxchol_cli_test(cli_verbose_prints_timings path5_sddm 0 "timings:" --backend cpu -v)
+    if (APXCHOL_DEVICE STREQUAL "CPU" AND APXCHOL_INDEX_WIDTH STREQUAL "32")
+        # The CLI balances its generated load on each pair. Recovery solves
+        # every pair directly, even with the timing tree attached.
+        apxchol_cli_test(cli_recovers_pairs independent_pairs 0
+            "iterations: +0" --convert-input)
+        apxchol_cli_test(cli_profiles_pair_recovery independent_pairs 0
+            "iterations: +0.*network_reduction.*recover_and_verify" --convert-input -v --backend cpu)
+    endif()
 
     # An n x k RHS file is solved as one batch and written back as n x k; an
     # n x 1 file keeps the scalar path and its log.

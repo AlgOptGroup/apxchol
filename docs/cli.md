@@ -28,6 +28,17 @@ Pass exactly one of:
 `--x0 FILE` reads an initial guess shaped like the right-hand side (`n` by
 `k`); without it the solve starts from zero.
 
+With one right-hand side and no `--x0`, a CPU-only build with 32-bit
+indices can eliminate vertices with at most five neighbors from a
+Laplacian before PCG. This needs edge weights between 2^-32 and 2^32, and each
+diagonal entry must be exactly the sum of its edge weights added in row order.
+`--convert-input` builds the diagonal this way. The vertices must also touch
+at least a quarter of the edges, and removing them must not be expected to add
+entries. Other inputs use the full matrix. The solver recovers the full solution
+and checks its residual on the original system. If recovery alone solves the
+system, the CLI reports 0 iterations. Look for `network_reduction` in the `-v`
+output.
+
 `-o FILE` writes the solution as a dense `n` by `k` Matrix Market array.
 The CLI prints the selected backend, iterations and residual for each column.
 `-v` adds a timing breakdown. `-q` prints errors only. The exit status is 0 when
