@@ -29,9 +29,9 @@ Pass exactly one of:
 `k`); without it the solve starts from zero.
 
 With one right-hand side and no `--x0`, a CPU-only build with 32-bit
-indices can eliminate low-degree vertices of a unit-weight Laplacian
-before PCG. The solver recovers the full solution and checks its residual
-on the original system. If recovery alone solves the system, the CLI
+indices can eliminate vertices with at most five neighbors from a
+Laplacian before PCG. The solver recovers the full solution and checks its
+residual on the original system. If recovery alone solves the system, the CLI
 reports 0 iterations. Look for `network_reduction` in the `-v` output.
 
 `-o FILE` writes the solution as a dense `n` by `k` Matrix Market array.

@@ -6,6 +6,7 @@
 #include "apxchol/solver/solve.h"
 #include "apxchol/solver/detail/solve_backend.h"
 #include "apxchol/solver/detail/solver_route.h"
+#include <array>
 #include <cstdlib>
 #include <limits>
 #include <span>
@@ -131,16 +132,14 @@ TEST(SolveRoutes, OneShotRecoversIndependentPairsWithoutIterations) {
     }
     EXPECT_FALSE(apxchol::solve(test::csc(matrix), b, 1.e-8, 0, {}, options).converged);
 
-    // One heavier edge at the end must disqualify the unit-weight shortcut.
     auto weighted = matrix;
     for (auto& v : std::span(weighted.values).last(4)) v *= 2.;
-    const auto full = apxchol::solve(test::csc(weighted), b, 1.e-10, 5, {}, options);
-    ASSERT_TRUE(full.converged);
-    expect_solution(weighted, b, full);
-    EXPECT_LT(test::relative_residual(weighted, full.x, b), 1.e-10);
-    EXPECT_NEAR(full.x[n - 2] - full.x[n - 1], .5, 1.e-8);
+    const auto heavy = apxchol::solve(test::csc(weighted), b, 1.e-8, 1, {}, options);
+    ASSERT_TRUE(heavy.converged);
+    EXPECT_EQ(heavy.iterations, 0);
+    EXPECT_EQ(heavy.x[n - 2] - heavy.x[n - 1], .5);
 
-    // Still sorted, with the correct degree and unit weight in every column.
+    // Still sorted, with the correct degree in every column.
     // Moving one endpoint without its transpose breaks symmetry.
     auto unpaired = matrix;
     unpaired.row_idx[unpaired.col_ptr[n - 1]] = n - 3;
@@ -279,42 +278,96 @@ TEST(SolveRoutes, OneShotPreservesTheSamplerOnTheReducedClique) {
     EXPECT_THROW(apxchol::solve(test::csc(a), b, 1.e-8, 1, guess, options), std::invalid_argument);
 }
 
-TEST(SolveRoutes, OneShotKeepsOnlySecondPivotEntriesForRecovery) {
-    const auto matrix = test::grid_laplacian(2, 64);
-    const auto b = test::multiply(matrix, test::random_vector(matrix.rows, 42));
+// Every pivot joins five of the m survivors, at the given offsets around a
+// ring. Each survivor also has `leaves` leaves. Pivots come first, then survivors.
+static test::sparse_matrix degree_five_pivots(int m, std::array<int, 5> offsets, int leaves) {
+    const int n = (2 + leaves) * m;
+    apxchol::detail::graph g(n);
+    for (int i = 0; i < m; ++i) {
+        for (int k = 0; k < 5; ++k)
+            g.add_edge(i, m + (i + offsets[k]) % m, (1 + (3 * i + 7 * k) % 31) / 8.);
+        for (int k = 0; k < leaves; ++k) g.add_edge(m + i, (2 + k) * m + i, 1 + k);
+    }
+    return test::from_csc(apxchol::detail::laplacian(g).ref());
+}
+
+TEST(SolveRoutes, OneShotMatchesTheDenseSchurComplement) {
+    constexpr int m = 41;
+    const auto matrix = degree_five_pivots(m, {0, 1, 2, 3, 4}, 2);
+    const int n = static_cast<int>(matrix.rows);
+    const auto x = test::random_vector(n, 42);
+    const auto b = test::multiply(matrix, x);
     const apxchol::detail::csc_input input(test::csc(matrix));
     apxchol::detail::network_solve plan;
     ASSERT_TRUE(plan.prepare(input, b, 1.e-8));
-    ASSERT_GT(plan.second.dropped, 0);
+    const auto& layer = plan.layer;
+    ASSERT_EQ(layer.survivors, m);
 
-    apxchol::detail::network_layer full;
-    full.build_exact(input, true);
-    const auto before = full.S.ref();
-    const auto kept = plan.first.S.ref();
-    ASSERT_EQ(kept.n, before.n);
-    ASSERT_LT(kept.nnz(), before.nnz());
-    EXPECT_EQ(plan.first.S.nnz(), kept.nnz());
-    const auto& id = plan.second.id;
-    for (apxchol::node_index j = 0; j < before.n; ++j) {
-        auto q = kept.ptr[j];
-        for (auto p = before.ptr[j]; p < before.ptr[j + 1]; ++p) {
-            if (id[j] >= 0 && id[before.idx[p]] >= 0) continue;
-            ASSERT_LT(q, kept.ptr[j + 1]);
-            EXPECT_EQ(kept.idx[q], before.idx[p]);
-            EXPECT_EQ(kept.val[q], before.val[p]);
-            ++q;
+    const auto A = test::to_dense(matrix);
+    const auto S = test::to_dense(test::from_csc(layer.S.ref()));
+    const auto low = layer.restrict_load(input, b);
+    std::vector<double> y(m);
+    for (int i = 0; i < n; ++i) {
+        const int r = layer.id[i];
+        ASSERT_EQ(r >= 0, i >= m && i < 2 * m);
+        if (r < 0) continue;
+        y[r] = x[i];
+        double load = b[i];
+        for (int p = 0; p < n; ++p)
+            if (layer.id[p] < 0) load -= A(i, p) * b[p] / A(p, p);
+        EXPECT_NEAR(low[r], load, 1.e-12);
+        for (int j = m; j < 2 * m; ++j) {
+            double expected = A(i, j);
+            for (int p = 0; p < n; ++p)
+                if (layer.id[p] < 0) expected -= A(i, p) * A(p, j) / A(p, p);
+            EXPECT_NEAR(S(r, layer.id[j]), expected, 1.e-12);
+            EXPECT_EQ(S(r, layer.id[j]), S(layer.id[j], r));
         }
-        EXPECT_EQ(q, kept.ptr[j + 1]);
     }
-    const auto mid = full.restrict_load(input, b);
-    EXPECT_EQ(plan.second.restrict_load(kept, mid), plan.second.restrict_load(before, mid));
-    const auto y = test::random_vector(plan.second.S.rows(), 17);
-    EXPECT_EQ(plan.second.lift(kept, mid, y), plan.second.lift(before, mid, y));
+    const auto lifted = layer.lift(input, b, y);
+    for (int i = 0; i < n; ++i) EXPECT_NEAR(lifted[i], x[i], 1.e-12);
+
+    const auto r = apxchol::solve(test::csc(matrix), b, 1.e-8, 500);
+    ASSERT_TRUE(r.converged);
+    EXPECT_LT(test::relative_residual(matrix, r.x, b), 1.e-8);
 }
 
-TEST(SolveRoutes, OneShotChecksOriginalEquationsAfterTwoReductions) {
-    // A path, a star and a stored zero diagonal. Both reductions shorten
-    // the path. The star collapses to an isolated vertex on the first.
+TEST(SolveRoutes, OneShotSkipsAReductionThatAddsEntries) {
+    // The same pivots, but no two of them share a pair of neighbors. Each
+    // removes 11 entries and adds 20, more than the leaves save.
+    const auto matrix = degree_five_pivots(41, {0, 1, 4, 14, 16}, 2);
+    std::vector<double> b(matrix.rows);
+    b[0] = 1;
+    b[6] = -1;
+    const apxchol::detail::csc_input input(test::csc(matrix));
+    apxchol::detail::network_solve plan;
+    EXPECT_FALSE(plan.prepare(input, b, 1.e-8));
+    EXPECT_TRUE(plan.layer.S.empty());
+    const auto r = apxchol::solve(test::csc(matrix), b, 1.e-8, 500);
+    ASSERT_TRUE(r.converged);
+    EXPECT_LT(test::relative_residual(matrix, r.x, b), 1.e-8);
+}
+
+TEST(SolveRoutes, OneShotNeedsPivotsOnAQuarterOfTheEdges) {
+    // A clique of 21 vertices has 210 edges, so 70 leaves are a quarter of all.
+    for (int leaves : {69, 70}) {
+        constexpr int k = 21;
+        apxchol::detail::graph g(k + leaves);
+        for (int i = 0; i < k; ++i)
+            for (int j = 0; j < i; ++j) g.add_edge(i, j, 1.);
+        for (int i = 0; i < leaves; ++i) g.add_edge(i % k, k + i, 1.);
+        const auto matrix = apxchol::detail::laplacian(g);
+        std::vector<double> b(k + leaves);
+        b[0] = 1;
+        b[1] = -1;
+        apxchol::detail::network_solve plan;
+        EXPECT_EQ(plan.prepare(matrix.ref(), b, 1.e-8), leaves == 70);
+    }
+}
+
+TEST(SolveRoutes, OneShotChecksOriginalEquationsAfterReduction) {
+    // A path, a star and a stored zero diagonal. The reduction shortens the
+    // path and collapses the star to an isolated vertex.
     constexpr int n = 135;
     std::vector<test::triplet> edges{{134, 134, 0}};
     auto connect = [&](int i, int j) {

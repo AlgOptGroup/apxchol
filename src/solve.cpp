@@ -1685,8 +1685,8 @@ solve_result solve_once_impl(Matrix A, std::span<const double> b,
             timings->ascend();
         }
         if (reduced) {
-            auto owner = detail::solver_access::make(plan.last().S.ref(), opts, timings);
-            plan.last().S.clear();
+            auto owner = detail::solver_access::make(plan.layer.S.ref(), opts, timings);
+            plan.layer.S.clear();
             setup.finish();
             return plan.run(input, b, target, budget, owner, timings);
         }

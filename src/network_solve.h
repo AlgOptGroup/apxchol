@@ -13,7 +13,7 @@ namespace apxchol::detail {
 
 // Exact elimination joins the neighbors of a pivot. Every component keeps a
 // survivor and every new edge stays in the original component. Find labels
-// once on the smallest graph, then copy them back through the pivot layers.
+// once on the smallest graph, then copy them back through the pivot layer.
 struct network_components {
     std::vector<node_index> low, full;
     std::vector<node_index> sizes;
@@ -94,48 +94,35 @@ struct network_components {
 };
 
 struct network_solve {
-    network_layer first, second;
+    network_layer layer;
     network_components components;
     double bnorm = 0;
 
     bool prepare(csc_ref<double> a, std::span<const double> b, double tol) {
-        // Even n degree-three pivots touch at most 7n entries. Reject dense
-        // inputs and an obvious shift without allocating any graph storage.
-        if (!a.n || a.n > INT_MAX || a.nnz() > INT_MAX || a.nnz() > 35LL * a.n ||
-            !a.ptr[1] || a.idx[0] != 0 || a.val[0] != double(a.ptr[1] - 1)) return false;
+        if (!a.n || a.n > INT_MAX || a.nnz() > INT_MAX) return false;
         const const_matrix_ref rhs(b.data(), a.n);
         bnorm = std::sqrt(vec::squared_norm(rhs));
         if (!(bnorm >= 0x1p-350 && bnorm <= 0x1p350)) return false;
         // Cauchy-Schwarz gives a necessary test before we know the components.
         const double allowance = std::min(1.e-12, tol * 1.e-3) * bnorm;
         if (std::abs(vec::sum(rhs)) > allowance * std::sqrt(double(a.n))) return false;
-        first.build_exact(a, true);
-        if (!first.dropped) return false;
-        second.build_exact(first.S.ref(), false);
-        components.find(last().S.ref());
-        if (!components.low.empty()) {
-            std::vector<node_index> mid;
-            if (second.dropped) mid = network_components::expand(first.S.ref(), second, components.low);
-            components.full = network_components::expand(a, first, second.dropped ? mid : components.low);
-        }
-        if (!components.compatible(b, allowance)) return false;
-        if (second.dropped) second.retain_pivot_entries(first.S);
-        return true;
+        if (!layer.build(a)) return false;
+        components.find(layer.S.ref());
+        if (!components.low.empty()) components.full = network_components::expand(a, layer, components.low);
+        return components.compatible(b, allowance);
     }
 
-    network_layer& last() { return second.dropped ? second : first; }
-
-    // Verify against the original, unprojected load. A rounded edge difference
-    // can lose the entire residual before the compensated sum sees it.
+    // Check the stored original matrix, including the actual diagonal.
+    // FMA retains the rounding error of every product before summation.
     double residual(csc_ref<double> a, std::span<const double> b, std::span<const double> x) const {
         const int workers = cpu_spmv_threads(a.n, a.nnz());
         auto error = [&](node_index j) {
             current_sum ax;
             for (auto p = a.ptr[j]; p < a.ptr[j + 1]; ++p) {
-                const auto i = a.idx[p];
-                if (i == j) continue;
-                ax.add(x[j]);
-                ax.add(-x[i]);
+                const double v = a.val[p], y = x[a.idx[p]];
+                const double z = v * y;
+                ax.add(z);
+                ax.add(std::fma(v, y, -z));
             }
             ax.add(-b[j]);
             return ax.value();
@@ -171,20 +158,15 @@ struct network_solve {
                      solver& owner, checkpoint* timings) {
         checkpoint::interval solve(timings, "pcg");
         if (timings) timings->descend("pcg");
-        auto mid = first.restrict_load(a, b);
-        auto low = second.dropped ? second.restrict_load(first.S.ref(), mid) : std::move(mid);
+        auto low = layer.restrict_load(a, b);
         components.center(low, components.low);
         const double g2 = vec::squared_norm({low.data(), static_cast<std::int64_t>(low.size())});
         const double gnorm = std::sqrt(g2);
         if (timings) { (*timings)("restrict_load"); timings->ascend(); }
         solve_result out, y;
-        auto lift = [&](std::span<const double> u) {
-            if (!second.dropped) return first.lift(a, b, u);
-            return first.lift(a, b, second.lift(first.S.ref(), mid, u));
-        };
         auto recover = [&](std::span<const double> u, bool inner_done) {
             if (timings) { timings->descend("pcg"); timings->tick(); }
-            auto x = lift(u);
+            auto x = layer.lift(a, b, u);
             components.center(x, components.full);
             double r = residual(a, b, x);
             // Adding a small current to a large potential can erase it before
@@ -193,11 +175,10 @@ struct network_solve {
             if (inner_done && r >= tol && std::isfinite(r)) {
                 std::vector<double> centered(low.size());
                 for (node_index j = 0; j < a.n; ++j) {
-                    int i = first.id[j];
-                    if (i >= 0 && second.dropped) i = second.id[i];
+                    int i = layer.id[j];
                     if (i >= 0) centered[i] = x[j];
                 }
-                auto refined = lift(centered);
+                auto refined = layer.lift(a, b, centered);
                 const double next = residual(a, b, refined);
                 if (next < r) {
                     x = std::move(refined);
